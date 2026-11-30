@@ -106,8 +106,11 @@ function watchSeamSession(ctx, sessionId, dir, planId, n) {
     events,
     stop: () => settle({ outcome: 'stopped', reasonText: 'listener stopped' }),
   }
+  let settled = false
   function settle(result) {
-    if (activeListeners.has(handle)) activeListeners.delete(handle)
+    if (settled) return
+    settled = true
+    activeListeners.delete(handle)
     off()
     resolveOutcome(result)
   }
