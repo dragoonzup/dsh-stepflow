@@ -1,0 +1,32 @@
+# @local/dsh-stepflow — bundle patch layer (M0).
+#
+# Installing this package into a profile (plugin_manager install_bundle with
+# this directory) appends it to the profile bundle list, and this patch becomes
+# that bundle's layer. Two rows are inserted:
+#
+#  - `stepflow` loads the package's main entry: the host plugin that registers
+#    the `/stepflow-m0` seam-check command (create + rename + prompt on a new
+#    step Session, and a durable turn/end log).
+#  - `stepflow-preset` declares the `step-worker` agent preset for step
+#    sessions. M0 gives it only a persona (the seam prompt asks for a pure
+#    text reply); the worker tool set (fs, shell, todo, present) arrives with
+#    M2 when steps run real task bodies with full workspace autonomy.
+#
+# The official `@deepseek-ai/*` rows resolve from the dsh installation; the
+# bundle declares no dependencies on them.
+- insert:
+    - id: stepflow
+      name: '@local/dsh-stepflow'
+      config:
+        stepPresetId: step-worker
+    - id: stepflow-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: step-worker
+        name: Step worker
+        order: 8
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are one step of a stepflow pipeline. You receive exactly one step body in a fresh context; complete exactly that body, nothing more.

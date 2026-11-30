@@ -1,0 +1,42 @@
+{
+  "name": "@local/dsh-stepflow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stepflow pipeline (M0 seam check): runs a plan as a chain of fresh-context step sessions; /stepflow-m0 creates a step session via create+rename+prompt and logs its turn/end events.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale",
+    "README.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "stepflow",
+    "pipeline",
+    "sessions"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.18.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1"
+  }
+}

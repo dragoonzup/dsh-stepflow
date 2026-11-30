@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Stepflow pipeline",
+    "description": "Runs your plan as a chain of separate DSH sessions: each step executes in a fresh context, strictly in order, and the plugin gates every step with a verify command. Version 0.1 is the M0 seam check: the /stepflow-m0 command creates one step session via the session controller (create, rename, prompt), watches it until a durable turn/end, and appends every event to .plan/m0-log.jsonl. The plan parser, the step driver with verify, session links and the pipeline panel arrive in M1-M4."
+  }
+}
