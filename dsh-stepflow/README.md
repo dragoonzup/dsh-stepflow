@@ -2,8 +2,11 @@
 
 Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.2.0** carries **M0–M5 code**; M0 seams were verified live, M1–M5 are
-covered by unit tests, the live GUI run is the remaining verification step.
+Package version **0.3.0** carries **M0–M5 code**. The seam chain is `create → activate →
+attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
+activated, so activation is a first-class seam (checked against the installed DSH source,
+see table below). M1–M5 are covered by 100 unit tests; the live GUI run is the remaining
+verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
 session**, created and closed strictly in sequence; the plugin runs the step's `verify`
@@ -51,12 +54,14 @@ state survives plugin updates and host restarts; after a restart in-flight steps
 ## Tests
 
 ```
-node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs
+node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs
 ```
 
-84 tests, no DSH needed: the driver runs against fake seams (session creation, `turn/end`,
-verify, git), the plan registry is redirected to a temp file. `node --check client.js` parses
-the client bundle.
+100 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
+context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
+`attachSession`, `SessionPromptRequest` shape), the plan registry is redirected to a temp
+file. `node --check client.js` parses the client bundle.
 
 ## Seams verified against the installed DSH source
 
@@ -65,11 +70,15 @@ the client bundle.
 | plugin right to call `create` | `dsh-schedule/src/runtime.ts:470-479` calls the same service in-process |
 | service name `sessionController` | `dsh-api-session-controller/src/index.ts:179` |
 | `SessionCreateRequest` / `SessionCreateValue` | `…/src/types.ts:268-285` |
+| **activating a cold Session** (`prompt` is refused until the Agent is live) | `…/src/index.ts:271-273` `resolveAgent(sessionId) → {agent} | {error}`; precedent `dsh-schedule/src/runtime.ts:447-479` (`create` → `activate`) |
+| **joining the Workspace for sidebar visibility** | `dsh-schedule/src/runtime.ts:482-490`: `ctx.get('workspaceRegistry').resolveByPath(cwd)?.attachSession(sessionId)` |
 | rename request/value | `…/src/types.ts:298-307` |
 | prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; source `{kind:'user', rpcId}` — `index.ts:467-492` |
 | durable `session/event` with `(session, event)` | `dsh-session/src/index.ts:79` |
 | `turn/end` reasons (full map) | `dsh-session/src/types.ts:206-235` |
 | preset declaration rows, minimal composition shape | `@deepseek-ai/dsh-agent-preset/README.md`, `dsh-web-app/presets/minimal.patch.yml`, `dsh-doc/references/compositions.md` |
+| `tool-todo` config `allowParallelInProgress` is **required** (no default) | `@deepseek-ai/dsh-tool-todo/src/index.ts:29-43` |
+| tool registration shape (`parameters` field map, `output.schema/render`) | `@deepseek-ai/dsh-tools/README.md:45-62` |
 | read-only route: `register({ kind:'exact', path, resource })` | `@deepseek-ai/dsh-host-webserver/README.md` |
 | client module shape (`window.__ModuleLoader__.load`) | `dsh-doc/templates/decoration/client.js` |
 | portable bundle: no runtime `@deepseek-ai/*` imports | `dsh-github-connect/AGENTS.md` |

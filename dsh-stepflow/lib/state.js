@@ -251,24 +251,11 @@ export function appendStepLog(workspace, n, record) {
   try {
     const dir = join(planDirOf(workspace), 'logs')
     ensureDir(dir)
-    appendFile(join(dir, `${NN(n)}.jsonl`), record)
+    appendFileSync(join(dir, `${NN(n)}.jsonl`), `${JSON.stringify(record)}\n`, 'utf8')
   } catch {
     /* лог не должен ронять конвейер */
   }
 }
-
-function appendFile(file, record) {
-  const { appendFileSync } = require_append()
-  appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8')
-}
-
-// appendFileSync нужен только здесь; импортируем лениво, чтобы модуль оставался
-// пригодным для тестов в изолированных песочницах.
-function require_append() {
-  return { appendFileSync: appendFileSyncRef }
-}
-
-import { appendFileSync as appendFileSyncRef } from 'node:fs'
 
 /** Курсор: первый незакрытый шаг; `done` пропускаются (схема GSD, §5). */
 export function findCursor(steps) {
@@ -312,7 +299,7 @@ export function renderStateSummary(state) {
 /** Хеш текста объявления (для `PLAN_TEXT_MISMATCH`, §2 требование доверия). */
 export function textSha(text) {
   const normalized = String(text ?? '').replace(/\r\n/g, '\n').trim()
-  // Детемпинированный FNV-1a 64:够了 для сравнения «сообщение дословно», без crypto-зависимостей.
+  // Детерминированный FNV-1a 64: достаточно для сравнения «сообщение дословно», без crypto-зависимостей.
   let h1 = 0x811c9dc5 >>> 0
   let h2 = 0x01000193 >>> 0
   for (let i = 0; i < normalized.length; i += 1) {

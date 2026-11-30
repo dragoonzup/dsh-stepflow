@@ -68,15 +68,22 @@ async function runStepTurn(deps, state, step, config, attempt) {
   })
 
   const created = await deps.ensureSession({ sessionId, cwd: state.workspace, preset: config.stepPresetId, title, planId: state.planId, n: step.n, attempt, state, step })
-  await deps.renameSession({ sessionId, title })
+  // `create` может вернуть другой id (занятая болванка, уже начавшая тур): ведём всё дальше по созданному id.
+  const session = created?.sessionId ?? sessionId
+  // Порядок dsh-schedule (runtime.ts:447-490): create → activate → joinWorkspace → name.
+  // Холодная сессия не принимает prompt, пока её Agent не активирован.
+  await deps.activateSession?.({ sessionId: session })
+  // Косметика: прикрепление к воркспейсу (видимость в сайдбаре), сбой не роняет шаг.
+  await deps.attachWorkspace?.({ cwd: state.workspace, sessionId: session })
+  await deps.renameSession({ sessionId: session, title })
   deps.clearStepReport?.(state.workspace, step.n)
   // Подписка на `turn/end` — ДО prompt: быстрый итог не должен быть пропущен (§16).
-  deps.openWatch?.({ sessionId, planId: state.planId, n: step.n })
-  const prompt = await deps.promptSession({ sessionId, text: prologue, requestId: `${state.planId}-${step.n}-t${attempt}` })
+  deps.openWatch?.({ sessionId: session, planId: state.planId, n: step.n })
+  const prompt = await deps.promptSession({ sessionId: session, text: prologue, requestId: `${state.planId}-${step.n}-t${attempt}` })
   // Контракт шва: исход `{reason, error?, abortKind?}`; допускаем и обёртку {outcome}.
-  const rawOutcome = await deps.waitForTurnEnd({ sessionId, timeoutSeconds: config.seamTimeoutSeconds, planId: state.planId, n: step.n })
+  const rawOutcome = await deps.waitForTurnEnd({ sessionId: session, timeoutSeconds: config.seamTimeoutSeconds, planId: state.planId, n: step.n })
   const outcome = rawOutcome?.outcome ?? rawOutcome
-  return { sessionId, title, prompt, outcome }
+  return { sessionId: session, title, prompt, outcome }
 }
 
 /** Приёмка: плагин сам запускает verify в воркспейсе (§13.7). */
@@ -100,7 +107,7 @@ function patchStep(workspace, n, patch, extra = {}) {
 }
 
 /**
- * Петля плана. Завершается на остановке, приhalt-статусе, потолках и исчерпании шагов.
+ * Петля плана. Завершается на остановке, при halt-статусе, потолках и исчерпании шагов.
  * @param {object} input { planId, workspace, config, deps, resume?: boolean }
  * @returns {Promise<{ planId: string, stopReason: string|null, report: string }>}
  */
@@ -144,6 +151,7 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
       const attempt = step.attempt ?? 0
       const startedAt = new Date().toISOString()
       patchStep(workspace, step.n, { status: 'running', startedAt, sessionId: step.sessionId ?? stepSessionId(state.planId, step.n, attempt), reason: null, detail: null })
+      // Реальный id созданной сессии записывает finishStep (turn.sessionId): create может вернуть другой id.
 
       let turn = null
       try {
@@ -243,6 +251,9 @@ async function finishStep(input) {
   // Туров считаем по свежему состоянию: ремонтный тур уже записан до закрытия шага.
   const liveStep = loadState(workspace)?.steps?.find((s) => s.n === step.n) ?? step
   const turns = (liveStep.turns ?? step.turns ?? 0) + 1
+  // Шаг закрыт — подписку снимаем сразу, а не в конце петли: иначе её события
+  // пишутся в лог шага до конца всего конвейера (шум и рост файла).
+  if (typeof deps.closeWatch === 'function' && sessionId) deps.closeWatch(sessionId)
 
   let summaryPath = step.summary
   let failurePath = step.failure

@@ -60,7 +60,10 @@ const goodReport = (n) => ({
  * @param {object} options { verify: (n, attempt)=>{exitCode,output}, end: (n,attempt)=>{reason}, failCreate:Set }
  */
 function fakeDeps(options = {}) {
-  const log = { created: [], renamed: [], prompts: [], announces: [], commits: [], verifies: [] }
+  const log = {
+    created: [], activated: [], attached: [], watched: [], renamed: [], prompts: [],
+    announces: [], commits: [], verifies: [], seq: [],
+  }
   const reports = new Map()
   const verify = options.verify ?? (async () => ({ exitCode: 0, output: 'ok' }))
   const end = options.end ?? (async () => ({ reason: 'completed' }))
@@ -76,11 +79,35 @@ function fakeDeps(options = {}) {
     async ensureSession({ sessionId, cwd, preset }) {
       if (options.failCreate?.has(sessionId)) throw new Error('session archived')
       log.created.push({ sessionId, cwd, preset })
-      return { sessionId }
+      log.seq.push('create')
+      // `create` вправе вернуть другой id (занятая болванка) — драйвер обязан вести шаг по нему.
+      return { sessionId: options.createdId === undefined ? sessionId : options.createdId(sessionId) }
     },
-    async renameSession({ sessionId, title }) { log.renamed.push({ sessionId, title }) },
+    async activateSession({ sessionId }) {
+      if (typeof options.activateFail === 'function') throw options.activateFail(sessionId)
+      log.activated.push({ sessionId })
+      log.seq.push('activate')
+      return { activated: true }
+    },
+    async attachWorkspace({ cwd, sessionId }) {
+      log.attached.push({ cwd, sessionId })
+      log.seq.push('attach')
+      return { attached: true }
+    },
+    openWatch({ sessionId, n }) {
+      log.watched.push({ sessionId, n })
+      log.seq.push('watch')
+    },
+    closeWatch(sessionId) {
+      log.seq.push('close')
+    },
+    async renameSession({ sessionId, title }) {
+      log.renamed.push({ sessionId, title })
+      log.seq.push('rename')
+    },
     async promptSession({ sessionId, text, requestId }) {
       log.prompts.push({ sessionId, text, requestId, n: stepOfSession(sessionId), index: promptIndex(stepOfSession(sessionId)) })
+      log.seq.push('prompt')
       return { requestId }
     },
     async waitForTurnEnd({ sessionId }) {
@@ -410,6 +437,97 @@ test('второй драйвер того же плана вытесняет п
     const firstResult = await first
     assert.ok(firstResult.stopReason, `первый драйвер должен быть вытеснен, а не отработать весь план: ${String(firstResult.stopReason)}`)
     assert.notEqual(firstResult.stopReason, undefined)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('шов шага: create → activate → attach → rename → watch → prompt (порядок dsh-schedule)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps()
+    await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    // Холодная сессия prompt не принимает: активация обязана идти до prompt.
+    assert.deepEqual(deps.log.seq.slice(0, 6), ['create', 'activate', 'attach', 'rename', 'watch', 'prompt'])
+    assert.deepEqual(deps.log.activated.map((a) => a.sessionId), [
+      'stepflow-2026-11-30-drv1-1',
+      'stepflow-2026-11-30-drv1-2',
+      'stepflow-2026-11-30-drv1-3',
+    ], 'каждый шаг активирует свою сессию ровно один раз')
+    assert.deepEqual(deps.log.attached.map((a) => a.cwd), [workspace, workspace, workspace], 'шаг крепится к воркспейсу плана')
+    // Подписка на turn/end открыта ДО prompt и закрыта на приёмке (§16).
+    assert.ok(deps.log.seq.indexOf('watch') < deps.log.seq.indexOf('prompt'))
+    assert.ok(deps.log.seq.indexOf('prompt') < deps.log.seq.indexOf('close'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('create вернул другой id: шаг ведётся по созданному id, он же попадает в состояние', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps({ createdId: (id) => `srv-${id}` })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const created = 'srv-stepflow-2026-11-30-drv1-1'
+    assert.equal(result.stopReason, null)
+    assert.deepEqual(deps.log.activated.map((a) => a.sessionId), [created])
+    assert.deepEqual(deps.log.attached.map((a) => a.sessionId), [created])
+    assert.deepEqual(deps.log.watched.map((w) => w.sessionId), [created])
+    assert.deepEqual(deps.log.renamed.map((r) => r.sessionId), [created])
+    assert.ok(deps.log.prompts.length > 0 && deps.log.prompts.every((p) => p.sessionId === created), 'prompt уходит в созданную сессию, не в запрошенную')
+    assert.equal(loadState(workspace).steps[0].sessionId, created, 'в состоянии живёт реальный id шаг-сессии')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('активация архивированной сессии (session/not-found) даёт blocked и остановку, а не «успех»', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({
+      activateFail: (sessionId) => {
+        const error = new Error(`activate_failed: сессия ${sessionId} не активировалась: session/not-found`)
+        error.code = 'activate_failed'
+        return error
+      },
+    })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'blocked')
+    assert.equal(state.steps[0].reason, 'unreachable')
+    assert.ok(String(state.steps[0].detail).includes('session/not-found'), 'причина активации видна в состоянии')
+    assert.equal(result.stopReason, 'blocked')
+    assert.equal(deps.log.created.length, 1, 'на blocked следующий шаг не стартует')
+    assert.equal(deps.log.prompts.length, 0, 'prompt в неактивированную сессию не отправляется')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('сбой шва (активация) = blocked и остановка; plan_resume продолжает с курса (M5)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const broken = fakeDeps({
+      activateFail: (sessionId) => {
+        const error = new Error(`activate_failed: сессия ${sessionId} не активировалась: gateway/internal`)
+        error.code = 'activate_failed'
+        return error
+      },
+    })
+    const first = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps: broken })
+    assert.equal(first.stopReason, 'blocked')
+    assert.equal(loadState(workspace).steps[0].status, 'blocked')
+    assert.equal(loadState(workspace).cursor, 1, 'курс остался на шаге 1')
+    // Возобновление — решение пользователя: тот же курс, починенный шов, план доходит до конца.
+    const fixed = fakeDeps()
+    const resumed = await resumePlan({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps: fixed })
+    assert.equal(resumed.stopReason, null)
+    assert.deepEqual(loadState(workspace).steps.map((s) => s.status), ['done', 'done', 'done'])
+    assert.equal(fixed.log.created.length, 3, 'после возобновления идут все три шага')
   } finally {
     rmSync(workspace, { recursive: true, force: true })
   }

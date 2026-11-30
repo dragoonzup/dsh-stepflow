@@ -7,6 +7,8 @@
  *
  * Контракт deps (его же проверяют тесты драйвера на фейках):
  *  ensureSession({sessionId,cwd,preset,title,planId,n,attempt}) → {sessionId}
+ *  activateSession({sessionId})          — резолв живого Agent'а (холодная сессия не принимает prompt)
+ *  attachWorkspace({cwd,sessionId})      — прикрепление к воркспейсу (видимость в сайдбаре), косметика
  *  renameSession({sessionId,title})
  *  openWatch({sessionId,planId,n}) / closeWatch(sessionId)   — подписка ДО prompt
  *  promptSession({sessionId,text,requestId})
@@ -128,9 +130,10 @@ export function makeDeps(ctx, config) {
 
   const deps = {
     async ensureSession({ sessionId, cwd, preset, title, planId, n, attempt }) {
-      // Путь пула (§3.1): берём незанятую болванку из state.pool.
+      // Путь пула (§3.1): берём незанятую болванку из state.pool. Болванки лежат в
+      // состоянии воркспейса, поэтому poolOf зовём по cwd (planId — только страховка).
       if (config.sessionSource === 'pool') {
-        const pool = deps.poolOf?.(planId) ?? []
+        const pool = deps.poolOf?.(cwd) ?? deps.poolOf?.(planId) ?? []
         const free = pool.find((entry) => !poolTaken.has(entry.sessionId))
         if (free !== undefined) {
           poolTaken.add(free.sessionId)
@@ -147,6 +150,49 @@ export function makeDeps(ctx, config) {
         // Наличие сессии = успех adopt: тот же приём, что в dsh-schedule (runtime.ts:472).
         if (isAlreadyExists(error)) return { sessionId, adopted: true }
         throw error
+      }
+    },
+
+    /**
+     * Активация сессии: холодная сессия не принимает `prompt`, пока её Agent не
+     * активирован — тот же приём, что в dsh-schedule (`runtime.ts:447-479`:
+     * `create` → `activate`, где фолбэком waterfall выступает `sessionController.resolveAgent`).
+     * `resolveAgent` — публичный метод сервиса: `index.ts:271-273` → `agent.ts:ApiSessionAgentResult`
+     * = `{ agent }` | `{ error }`, поэтому проверку делаем на наличие `error`, а не на бросок.
+     */
+    async activateSession({ sessionId }) {
+      const controller = ctx.sessionController
+      if (typeof controller?.resolveAgent !== 'function') {
+        const error = new Error('seam_unsupported: sessionController.resolveAgent недоступен в этой сборке DSH')
+        error.code = 'seam_unsupported'
+        throw error
+      }
+      const resolved = await controller.resolveAgent(sessionId)
+      if (resolved && 'error' in resolved && resolved.error) {
+        const detail = String(resolved.error?.code ?? resolved.error?.message ?? resolved.error)
+        const error = new Error(`activate_failed: сессия ${sessionId} не активировалась: ${detail}`)
+        error.code = 'activate_failed'
+        throw error
+      }
+      return { activated: true, agentId: resolved?.agent?.id ?? null }
+    },
+
+    /**
+     * Прикрепление сессии к воркспейсу, зарегистрированному на её пути: без этого
+     * сессия не видна в группе воркспейса в сайдбаре (приём dsh-schedule, runtime.ts:482-490).
+     * Косметика: сбой не роняет шаг.
+     */
+    async attachWorkspace({ cwd, sessionId }) {
+      const registry = ctx.get?.('workspaceRegistry')
+      if (registry === undefined || typeof registry.resolveByPath !== 'function') return { attached: false }
+      try {
+        const workspace = await registry.resolveByPath(cwd)
+        if (workspace == null) return { attached: false, detail: `воркспейс не зарегистрирован на ${cwd}` }
+        await workspace.attachSession?.(sessionId)
+        return { attached: true }
+      } catch (error) {
+        console.warn(`stepflow: сессия ${sessionId} не прикрепилась к воркспейсу ${cwd}: ${String(error?.message ?? error)}`)
+        return { attached: false, detail: String(error?.message ?? error) }
       }
     },
 
@@ -196,7 +242,7 @@ export function makeDeps(ctx, config) {
 
     async waitForTurnEnd({ sessionId, timeoutSeconds }) {
       const watcher = watchers.get(sessionId)
-      if (watcher === undefined) return { reason: 'blocked', detail: 'шаг не наблюдались: подписка не открыта' }
+      if (watcher === undefined) return { reason: 'blocked', detail: 'шаг не наблюдался: подписка не открыта' }
       if (watcher.turnEnd !== null) {
         deps.closeWatch(sessionId)
         return watcher.turnEnd

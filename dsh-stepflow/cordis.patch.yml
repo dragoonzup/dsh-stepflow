@@ -21,6 +21,9 @@
     - id: stepflow
       name: '@local/dsh-stepflow'
       config:
+        # Пресет шаг-сессий: `step-worker` объявлен строкой `preset-step-worker` ниже.
+        # `minimal` для шага не годится: в нём tool-fs без read/write/edit, исполнителю
+        # нечем менять файлы. Дефолт кода (lib/config.js) совпадает с этим значением.
         stepPresetId: step-worker
         numbering: strict
         publishLinks: true
@@ -54,6 +57,10 @@
               edit: true
           - id: tool-todo
             name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              # обязательный флаг без значения по умолчанию: шаг ведёт один список,
+              # в работе одновременно одна задача (single-active discipline)
+              allowParallelInProgress: false
           - id: compaction
             name: cordis:group
             group: true

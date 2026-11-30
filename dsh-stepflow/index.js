@@ -141,6 +141,34 @@ async function runSeamCheck(ctx, config, invocation) {
   const createdMs = Date.now() - t0
   appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/create', createdMs, agentPreset: created.agentPreset })
 
+  // Порядок швов = порядок драйвера (dsh-schedule runtime.ts:447-490):
+  // create → activate → attach → rename → prompt. Только так прогон M0 предсказывает M2.
+  if (typeof ctx.sessionController?.resolveAgent !== 'function') {
+    return { kind: 'error', text: 'stepflow M0: шов `sessionController.resolveAgent` недоступен — нечем активировать сессию; холодная сессия prompt не принимает.' }
+  }
+  const tActivate = Date.now()
+  const resolved = await ctx.sessionController.resolveAgent(createdId)
+  if (resolved && 'error' in resolved && resolved.error) {
+    const detail = String(resolved.error?.code ?? resolved.error?.message ?? resolved.error)
+    appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/activate', ok: false, detail })
+    return { kind: 'error', text: `stepflow M0: активация сессии ${createdId} не удалась: ${detail}` }
+  }
+  const activatedMs = Date.now() - tActivate
+  appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/activate', activatedMs })
+
+  // Прикрепление к воркспейсу, зарегистрированному на cwd: без него сессия не видна
+  // в группе воркспейса сайдбара (приём dsh-schedule, runtime.ts:482-490). Косметика.
+  const tAttach = Date.now()
+  let attachNote = 'реестр воркспейсов недоступен'
+  try {
+    const registry = ctx.get?.('workspaceRegistry')
+    const workspace = typeof registry?.resolveByPath === 'function' ? await registry.resolveByPath(cwd) : undefined
+    if (workspace != null) { await workspace.attachSession?.(createdId); attachNote = 'прикреплена' }
+    else attachNote = `воркспейс не зарегистрирован на ${cwd}`
+  } catch (error) { attachNote = `сбой прикрепления: ${String(error?.message ?? error)}` }
+  const attachedMs = Date.now() - tAttach
+  appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/attach', attachedMs, note: attachNote })
+
   const t1 = Date.now()
   await ctx.sessionController.rename({ sessionId: createdId, title: '1/1 · M0 seam' })
   const renamedMs = Date.now() - t1
@@ -171,7 +199,7 @@ async function runSeamCheck(ctx, config, invocation) {
   const lines = [
     `stepflow M0: сессия ${createdId}`,
     `пресет: ${created.agentPreset ?? presetId} · cwd: ${cwd}`,
-    `create: ${createdMs} ms · rename: ${renamedMs} ms · prompt accepted: ${promptedMs} ms`,
+    `create: ${createdMs} ms · activate: ${activatedMs} ms · attach: ${attachedMs} ms (${attachNote}) · rename: ${renamedMs} ms · prompt accepted: ${promptedMs} ms`,
     `turn/end: ${raced.reasonText}${raced.turn !== undefined ? ` (turn ${raced.turn})` : ''}`,
     `события шаговой сессии: ${watch.events.join(', ') || 'нет'}`,
     `итого: ${totalMs} ms · лог: ${join(dir, 'm0-log.jsonl')}`,
