@@ -31,6 +31,16 @@ Model tools: `plan_declare` (accepts only text you said in this session — hash
 (executor report: `status`, `summary`, `evidence`, `verifyOutput`, `touchedFiles` — evidence,
 never acceptance).
 
+> **Live-run limitation (DSH 0.2.2-rc.5, web client).** Plugin slash commands do not run from
+> the web composer: `CommandRuntime.execute(agent, line, attachments, signal)` is a `@Remote`
+> method and touches the signal before the handler (`dsh-commands/src/index.ts:361-371`), and an
+> `AbortSignal` does not survive that RPC — every `/stepflow-*` submission settles as
+> `gateway/internal: Cannot read properties of undefined (reading 'throwIfAborted')` without
+> reaching plugin code. Built-in commands are fine because the client adapter executes them
+> locally. The live surface is the model tools (`plan_declare`, `plan_status`, `plan_resume`, …)
+> plus the durable-event listener that declares a plan from a direct human message; the commands
+> stay registered for UI discovery and for adapters that pass a real signal (CLI).
+
 Marker grammar (user-visible contract): `%%N` = `%%` + digits, any position in the line;
 strict numbering by default; `verify: <command>` may sit inline at the end of the body;
 `verify: -` means no acceptance gate.
@@ -74,6 +84,7 @@ file. `node --check client.js` parses the client bundle.
 | **joining the Workspace for sidebar visibility** | `dsh-schedule/src/runtime.ts:482-490`: `ctx.get('workspaceRegistry').resolveByPath(cwd)?.attachSession(sessionId)` |
 | rename request/value | `…/src/types.ts:298-307` |
 | prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; source `{kind:'user', rpcId}` — `index.ts:467-492` |
+| **`prompt(request, signal)` requires an `AbortSignal`**: `signal.throwIfAborted()` is the first statement, so a call without the signal throws `Cannot read properties of undefined (reading 'throwIfAborted')` | `…/src/index.ts:467-469`; cost us the live run — M0 stopped after `rename`, pipeline step 1 became `blocked` / `unreachable` with exactly that message |
 | durable `session/event` with `(session, event)` | `dsh-session/src/index.ts:79` |
 | `turn/end` reasons (full map) | `dsh-session/src/types.ts:206-235` |
 | preset declaration rows, minimal composition shape | `@deepseek-ai/dsh-agent-preset/README.md`, `dsh-web-app/presets/minimal.patch.yml`, `dsh-doc/references/compositions.md` |
