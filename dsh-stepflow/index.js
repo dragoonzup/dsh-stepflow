@@ -21,7 +21,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveConfig } from './lib/config.js'
-import { makeDeps } from './lib/seams.js'
+import { makeDeps, neverAbortedSignal } from './lib/seams.js'
 import { createPlanService, PlanError } from './lib/plans.js'
 import { registerStepflowTools } from './lib/tools.js'
 import { registerStepflowRoute } from './lib/http.js'
@@ -182,7 +182,7 @@ async function runSeamCheck(ctx, config, invocation) {
     sessionId: createdId,
     mode: 'queue',
     content: [{ type: 'text', text: stepText }],
-  })
+  }, neverAbortedSignal)
   const promptedMs = Date.now() - t2
   appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/prompt', promptedMs })
 

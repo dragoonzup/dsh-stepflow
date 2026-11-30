@@ -110,6 +110,16 @@ function runShellLine(line, cwd, timeoutSeconds) {
   })
 }
 
+/**
+ * AbortSignal для `prompt` обязателен: у `sessionController.prompt(request, signal)`
+ * первым оператором идёт `signal.throwIfAborted()`
+ * (dsh-api-session-controller/src/index.ts:467-469), и вызов без сигнала падает как
+ * «Cannot read properties of undefined (reading 'throwIfAborted')» — это стоило нам
+ * и `blocked`-шага конвейера, и красной карточки команды. Сигнал плагина не отменяем:
+ * отмена шага — это остановка петли (plan_stop), а не обрыв записи в чат.
+ */
+export const neverAbortedSignal = new AbortController().signal
+
 function isAlreadyExists(error) {
   const text = `${error?.code ?? ''} ${error?.message ?? ''}`.toLowerCase()
   return /exist|already|дублик|существ/.test(text)
@@ -236,7 +246,7 @@ export function makeDeps(ctx, config) {
         sessionId,
         mode: 'queue',
         content: [{ type: 'text', text }],
-      })
+      }, neverAbortedSignal)
       return { requestId: id }
     },
 
@@ -302,7 +312,7 @@ export function makeDeps(ctx, config) {
           sessionId: plannerSessionId,
           mode: 'queue',
           content: [{ type: 'text', text }],
-        })
+        }, neverAbortedSignal)
         return { sent: true }
       } catch (error) {
         return { sent: false, skipped: String(error?.message ?? error) }

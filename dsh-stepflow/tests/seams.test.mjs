@@ -41,8 +41,8 @@ function fakeCtx(options = {}) {
       calls.push(['rename', request])
       if (options.renameThrows !== undefined) throw options.renameThrows
     },
-    async prompt(request) {
-      calls.push(['prompt', request])
+    async prompt(request, signal) {
+      calls.push(['prompt', request, signal])
       return { accepted: true }
     },
   }
@@ -182,17 +182,22 @@ test('путь пула: болванка из состояния воркспе
   )
 })
 
-test('prompt уходит в sessionController в форме SessionPromptRequest (mode queue, content text)', async () => {
+test('prompt уходит в sessionController в форме SessionPromptRequest + обязательный AbortSignal', async () => {
   const fake = fakeCtx()
   const deps = makeDeps(fake.ctx, configOf())
   const receipt = await deps.promptSession({ sessionId: 's-1', text: 'тело шага', requestId: 'req-1' })
   assert.deepEqual(receipt, { requestId: 'req-1' })
-  assert.deepEqual(fake.calls[0], ['prompt', {
+  const [method, request, signal] = fake.calls[0]
+  assert.equal(method, 'prompt')
+  assert.deepEqual(request, {
     requestId: 'req-1',
     sessionId: 's-1',
     mode: 'queue',
     content: [{ type: 'text', text: 'тело шага' }],
-  }])
+  })
+  // DSH первым оператором зовёт signal.throwIfAborted() (index.ts:467-469): без сигнала вызов падает.
+  assert.ok(signal instanceof AbortSignal, 'AbortSignal передаётся вторым аргументом')
+  assert.equal(signal.aborted, false, 'сигнал плагина не отменён')
 })
 
 test('turn/end после подписки: плоская форма причины; чужая сессия игнорируется; без подписки — blocked', async () => {
