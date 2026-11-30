@@ -234,11 +234,13 @@ export function apply(ctx, rawConfig = {}) {
 
   const cwdOf = (invocation) => ctx.workingDirectory.get(invocation.agent.session)
 
+  // input — необязательная строка-подсказка: пустая строка отклоняется хостом,
+  // поэтому для команд без аргументов поле не отправляем вовсе.
   const command = (definitionId, name, description, input, handler) => ctx.commands.register({
     definitionId: `@local/dsh-stepflow/${definitionId}`,
     name,
     description,
-    input,
+    ...(input ? { input } : {}),
     handler,
   })
 
@@ -257,7 +259,7 @@ export function apply(ctx, rawConfig = {}) {
         .catch((error) => ({ kind: 'error', text: planErrorText(error) }))
     }))
 
-  disposers.push(command('status', 'stepflow-status', 'Состояние плана: шаги, статусы, курсор, сводки и поломки', {},
+  disposers.push(command('status', 'stepflow-status', 'Состояние плана: шаги, статусы, курсор, сводки и поломки', null,
     (invocation) => service.status({ workspace: cwdOf(invocation) })
       .then((result) => ({ kind: 'success', text: result.text }))
       .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
@@ -267,7 +269,7 @@ export function apply(ctx, rawConfig = {}) {
       .then((result) => ({ kind: 'success', text: result.text }))
       .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
 
-  disposers.push(command('resume', 'stepflow-resume', 'Продолжить план с курса (снимает paused/awaiting_ack/blocked/aborted)', {},
+  disposers.push(command('resume', 'stepflow-resume', 'Продолжить план с курса (снимает paused/awaiting_ack/blocked/aborted)', null,
     (invocation) => service.resume({ workspace: cwdOf(invocation) })
       .then((result) => ({ kind: 'success', text: result.text }))
       .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
