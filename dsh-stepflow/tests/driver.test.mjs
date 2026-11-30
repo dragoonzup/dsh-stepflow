@@ -1,0 +1,416 @@
+/**
+ * Тесты драйвера на фейковых швах (дизайн §12 M2): три шага по очереди; красный
+ * verify = один ремонтный тур, затем `.plan/failures/NN.md`, статус `failed` и
+ * продолжение; три `failed` подря́д ⇒ остановка с stopReason; поломка попадает
+ * в пролог следующего шага; ссылки публикуются; `blocked` и недоступная сессия
+ * останавливают конвейер; возобновление после рестарта продолжает с курса.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Реестр планов в тестах не трогаем настоящий ($DSH_HOME): уводим в временный файл.
+const REGISTRY_SANDBOX = mkdtempSync(join(tmpdir(), 'stepflow-registry-test-'))
+process.env.STEPFLOW_REGISTRY_FILE = join(REGISTRY_SANDBOX, 'plans.json')
+process.on('exit', () => {
+  delete process.env.STEPFLOW_REGISTRY_FILE
+  rmSync(REGISTRY_SANDBOX, { recursive: true, force: true })
+})
+
+import { runPipeline, retryStep, resumePlan, stopPlan, markStaleForResume } from '../lib/driver.js'
+import { buildInitialState, saveStateFile, writePlanFiles, loadState, mutateState, planDirOf, registerPlan } from '../lib/state.js'
+import { resolveConfig } from '../lib/config.js'
+
+function root() {
+  return mkdtempSync(join(tmpdir(), 'stepflow-driver-'))
+}
+
+function planFixture(workspace, steps) {
+  const state = buildInitialState({
+    planId: '2026-11-30-drv1',
+    objective: 'перевести сервис на v2',
+    steps,
+    workspace,
+    plannerSessionId: 'planner-1',
+  })
+  saveStateFile(workspace, state)
+  writePlanFiles(state)
+  registerPlan({ planId: state.planId, workspace, plannerSessionId: 'planner-1' })
+  return state
+}
+
+const THREE = [
+  { n: 1, title: 'Разведка', body: 'список вызовов', verify: 'node check.js 1' },
+  { n: 2, title: 'Миграция', body: 'перенести вызовы', verify: 'node check.js 2' },
+  { n: 3, title: 'Зачистка', body: 'удалить v1', verify: 'node check.js 3' },
+]
+
+const goodReport = (n) => ({
+  status: 'done',
+  summary: `сводка шага ${n}`,
+  evidence: ['evidence'],
+  verifyOutput: '',
+  touchedFiles: [`src/step${n}.js`],
+})
+
+/**
+ * Фейковый宿主: сессии, turn/end, verify, git, анонсы — всё записывается в журнал.
+ * @param {object} options { verify: (n, attempt)=>{exitCode,output}, end: (n,attempt)=>{reason}, failCreate:Set }
+ */
+function fakeDeps(options = {}) {
+  const log = { created: [], renamed: [], prompts: [], announces: [], commits: [], verifies: [] }
+  const reports = new Map()
+  const verify = options.verify ?? (async () => ({ exitCode: 0, output: 'ok' }))
+  const end = options.end ?? (async () => ({ reason: 'completed' }))
+  const stepOfSession = (sessionId) => {
+    const match = /-(\d+)(-r\d+)?$/.exec(String(sessionId))
+    return match === null ? 0 : Number.parseInt(match[1], 10)
+  }
+  const promptIndex = (n) => log.prompts.filter((p) => stepOfSession(p.sessionId) === n).length
+  return {
+    log,
+    reports,
+    setReport(n, report) { reports.set(n, report) },
+    async ensureSession({ sessionId, cwd, preset }) {
+      if (options.failCreate?.has(sessionId)) throw new Error('session archived')
+      log.created.push({ sessionId, cwd, preset })
+      return { sessionId }
+    },
+    async renameSession({ sessionId, title }) { log.renamed.push({ sessionId, title }) },
+    async promptSession({ sessionId, text, requestId }) {
+      log.prompts.push({ sessionId, text, requestId, n: stepOfSession(sessionId), index: promptIndex(stepOfSession(sessionId)) })
+      return { requestId }
+    },
+    async waitForTurnEnd({ sessionId }) {
+      const n = stepOfSession(sessionId)
+      const attempt = promptIndex(n)
+      // Контракт шва: резолвится сам исход `turn/end` ({reason, error?, abortKind?}).
+      return await end(n, attempt, sessionId)
+    },
+    async runVerify({ command, cwd, n }) {
+      log.verifies.push({ command, cwd, n })
+      const attempt = log.verifies.filter((v) => v.n === n).length
+      const result = await verify(n, attempt)
+      return { exitCode: result.exitCode, timedOut: result.timedOut === true, output: result.output ?? '' }
+    },
+    async commitStep({ cwd, message }) {
+      log.commits.push({ cwd, message })
+      return { sha: `c${log.commits.length}` }
+    },
+    async lastAcceptedCommit() { return { sha: 'base123' } },
+    async announceToPlanner({ workspace, text }) { log.announces.push({ workspace, text }) },
+    readStepReport(_workspace, n) {
+      const report = reports.get(n)
+      return report === undefined ? goodReport(n) : report
+    },
+    clearStepReport() { /* noop */ },
+  }
+}
+
+const configOf = (overrides = {}) => resolveConfig(overrides).config
+
+test('три шага идут по очереди, каждый в своей сессии, с именами n/N и анонсом-ссылкой', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps()
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    assert.deepEqual(deps.log.created.map((c) => c.sessionId), [
+      'stepflow-2026-11-30-drv1-1',
+      'stepflow-2026-11-30-drv1-2',
+      'stepflow-2026-11-30-drv1-3',
+    ])
+    // Строгая последовательность: сессия n+1 создаётся после закрытия шага n.
+    assert.equal(deps.log.renamed[1].sessionId, 'stepflow-2026-11-30-drv1-2')
+    assert.deepEqual(deps.log.renamed.map((r) => r.title), ['1/3 · Разведка', '2/3 · Миграция', '3/3 · Зачистка'])
+    const state = loadState(workspace)
+    assert.deepEqual(state.steps.map((s) => s.status), ['done', 'done', 'done'])
+    assert.equal(state.cursor, 4)
+    assert.deepEqual(state.steps.map((s) => s.commitSha), ['c1', 'c2', 'c3'], 'коммит на шаг (VCS-опора)')
+    assert.equal(deps.log.announces.length, 3)
+    assert.ok(deps.log.announces[0].text.includes('@[Шаг 1](dsh-session:'), 'ссылка в чат планировщика')
+    assert.ok(deps.log.announces[0].text.includes('`done`'))
+    // Сводки: сводка шага 1 известна прологу шага 2 (§7).
+    const secondPrompt = deps.log.prompts.find((p) => p.n === 2)
+    assert.ok(secondPrompt.text.includes('.plan/summaries/01.md'))
+    assert.ok(secondPrompt.text.includes('@[Шаг 1](dsh-session:'))
+    assert.ok(existsSync(join(planDirOf(workspace), 'summaries', '02.md')))
+    assert.ok(result.report.includes('✅ шаг 3/3'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('красный verify: один ремонтный тур в ту же сессию, затем фиксация, failed и продолжение', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ verify: async (n) => (n === 2 ? { exitCode: 1, output: 'fail: expected 2' } : { exitCode: 0, output: 'ok' }) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.equal(state.steps[1].status, 'failed')
+    assert.equal(state.steps[1].repairTries, 1)
+    assert.equal(state.steps[1].turns, 2)
+    assert.equal(state.steps[2].status, 'done', 'конвейер пошёл дальше (v1.1)')
+    assert.equal(result.stopReason, null)
+    // Один ремонтный тур — и ровно в ту же сессию.
+    const step2Prompts = deps.log.prompts.filter((p) => p.n === 2)
+    assert.equal(step2Prompts.length, 2)
+    assert.ok(step2Prompts[1].text.includes('почини проверку, не расширяя объём'))
+    assert.ok(step2Prompts[1].text.includes('fail: expected 2'))
+    assert.equal(step2Prompts[0].sessionId, step2Prompts[1].sessionId)
+    // Фиксация поломки + она же в прологе следующего шага.
+    const failureFile = join(planDirOf(workspace), 'failures', '02.md')
+    assert.ok(existsSync(failureFile))
+    assert.ok(readFileSync(failureFile, 'utf8').includes('fail: expected 2'))
+    assert.deepEqual(state.knownFailures, ['.plan/failures/02.md'])
+    const thirdPrompt = deps.log.prompts.find((p) => p.n === 3)
+    assert.ok(thirdPrompt.text.includes('.plan/failures/02.md'), 'поломка предыдущего шага в прологе следующего')
+    assert.ok(thirdPrompt.text.includes('Не чини их молча'))
+    assert.ok(result.report.includes('🟧 шаг 2/3'))
+    // Коммита проваленный шаг не получает.
+    assert.equal(state.steps[1].commitSha, null)
+    assert.ok(deps.log.announces[1].text.includes('`failed`'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('три failed подря́д ⇒ конвейер встаёт с stopReason consecutive_failures', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ verify: async () => ({ exitCode: 7, output: 'boom' }) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, 'consecutive_failures')
+    const state = loadState(workspace)
+    assert.equal(state.stopReason, 'consecutive_failures')
+    assert.deepEqual(state.steps.map((s) => s.status), ['failed', 'failed', 'failed'])
+    assert.ok(result.report.includes('⛔'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('без команды verify ⇒ unverified, приёмки нет, конвейер идёт и не считает поломки', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE.map((s) => ({ ...s, verify: null })))
+    const deps = fakeDeps()
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.deepEqual(state.steps.map((s) => s.status), ['unverified', 'unverified', 'unverified'])
+    assert.equal(result.stopReason, null)
+    assert.equal(deps.log.verifies.length, 0, 'verify не запускается, когда команды нет')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('blocked останавливает конвейер: шаг 3 не создаётся', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ end: async (n) => (n === 2 ? { reason: 'blocked' } : { reason: 'completed' }) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, 'blocked')
+    const state = loadState(workspace)
+    assert.equal(state.steps[1].status, 'blocked')
+    assert.equal(state.stopReason, 'blocked')
+    assert.equal(deps.log.created.length, 2)
+    assert.ok(result.report.includes('⏸'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('aborted ⇒ план в paused, плагин ничего не создаёт (§8 v1.1)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ end: async (n) => (n === 1 ? { reason: 'aborted', abortKind: 'user' } : { reason: 'completed' }) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, 'paused')
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'aborted')
+    assert.equal(state.stopReason, 'paused')
+    assert.equal(deps.log.created.length, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('недоступная сессия шага (архив) даёт blocked, а не «успех» (M5)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ failCreate: new Set(['stepflow-2026-11-30-drv1-1']) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, 'blocked')
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'blocked')
+    assert.match(state.steps[0].detail, /сессия шага недоступна/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('turn/end error ⇒ failed с кодом и сообщением из reason.error (§8)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps({ end: async () => ({ reason: 'error', error: { code: 'E_SCHEMA', message: 'bad json' } }) })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'failed')
+    assert.match(state.steps[0].detail, /E_SCHEMA/)
+    assert.ok(result.report.includes('🟧'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('max-tokens при зелёном verify ⇒ done с пометкой truncated', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps({ end: async () => ({ reason: 'max-tokens' }) })
+    await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'done')
+    assert.ok(state.steps[0].flags.includes('truncated'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('отчёт шаг-сессии не принимается молча: кривой отчёт ⇒ флаг reportInvalid, приёмка по-прежнему по verify', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps()
+    deps.setReport(1, { status: 'сделал', summary: '  хвост ', evidence: [], verifyOutput: '', touchedFiles: [] })
+    await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const state = loadState(workspace)
+    assert.equal(state.steps[0].status, 'done', 'зелёный verify принимает модуль')
+    assert.ok(state.steps[0].flags.includes('reportInvalid'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('publishLinks=false ⇒ в чат планировщика ничего не публикуется', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps()
+    await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf({ publishLinks: false }), deps })
+    assert.equal(deps.log.announces.length, 0)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('plan_retry: чистая сессия -r1 из терминального статуса; незакрытый шаг не берёт', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0], THREE[1]])
+    const deps = fakeDeps({ end: async (n, attempt) => (n === 1 && attempt === 1 ? { reason: 'blocked' } : { reason: 'completed' }) })
+    const first = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(first.stopReason, 'blocked')
+    assert.equal(loadState(workspace).steps[0].status, 'blocked', 'шаг упёрся ⇒ конвейер встал')
+    assert.equal(loadState(workspace).steps[1].status, 'planned')
+    await assert.rejects(
+      () => retryStep({ planId: '2026-11-30-drv1', workspace, n: 2, config: configOf(), deps }),
+      (error) => error.code === 'STEP_NOT_TERMINAL',
+      'запланированный шаг plan_retry не берёт',
+    )
+    deps.setReport(1, goodReport(1))
+    const result = await retryStep({ planId: '2026-11-30-drv1', workspace, n: 1, note: 'починил вручную', config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    const state = loadState(workspace)
+    assert.deepEqual(state.steps.map((s) => s.status), ['done', 'done'])
+    assert.equal(state.steps[0].attempt, 1)
+    assert.ok(deps.log.created.some((c) => c.sessionId === 'stepflow-2026-11-30-drv1-1-r1'))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('plan_resume снимает paused/blocked и продолжает с курса', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps({ end: async (n, attempt) => (n === 1 && attempt === 1 ? { reason: 'aborted', abortKind: 'user' } : { reason: 'completed' }) })
+    const first = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(first.stopReason, 'paused')
+    const resumed = await resumePlan({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(resumed.stopReason, null)
+    const state = loadState(workspace)
+    assert.deepEqual(state.steps.map((s) => s.status), ['done', 'done', 'done'])
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('plan_stop: петля выходит, план в paused и ждёт ваших указаний', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    let stopped = false
+    const deps = fakeDeps({
+      end: async (n) => {
+        if (n === 1 && !stopped) {
+          stopped = true
+          stopPlan({ workspace, reason: 'user asked' })
+        }
+        return { reason: 'completed' }
+      },
+    })
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, 'user asked')
+    const state = loadState(workspace)
+    assert.equal(state.stopReason, 'paused')
+    assert.ok(deps.log.created.length <= 2, 'после остановки новых сессий не создаём')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('возобновление после рестарта: зависшие шаги возвращаются в ready и конвейер продолжается с курса (M5)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    // Имитируем крах хоста: шаг 1 был running, шаги 2-3 planned.
+    mutateState(workspace, (s) => ({ ...s, steps: s.steps.map((st) => (st.n === 1 ? { ...st, status: 'running', sessionId: 'stepflow-2026-11-30-drv1-1' } : st)) }))
+    const marker = markStaleForResume(workspace)
+    assert.equal(marker.resumed, 1)
+    assert.equal(loadState(workspace).steps[0].status, 'ready')
+    const deps = fakeDeps()
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    assert.deepEqual(loadState(workspace).steps.map((s) => s.status), ['done', 'done', 'done'])
+    assert.ok(deps.log.created.every((c) => c.sessionId.startsWith('stepflow-2026-11-30-drv1-')), 'возобновление не плодит чужие сессии')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('второй драйвер того же плана вытесняет первый (superseded)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    const deps = fakeDeps()
+    const first = runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    const second = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.notEqual(second.stopReason, 'superseded')
+    const firstResult = await first
+    assert.ok(firstResult.stopReason, `первый драйвер должен быть вытеснен, а не отработать весь план: ${String(firstResult.stopReason)}`)
+    assert.notEqual(firstResult.stopReason, undefined)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})

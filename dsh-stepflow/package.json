@@ -1,26 +1,36 @@
 {
   "name": "@local/dsh-stepflow",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Stepflow pipeline (M0 seam check): runs a plan as a chain of fresh-context step sessions; /stepflow-m0 creates a step session via create+rename+prompt and logs its turn/end events.",
+  "description": "Stepflow pipeline: один планировщик ведёт план с маркерами %%N, каждый шаг исполняется в отдельной сессии DSH по очереди, приёмку решает код возврата verify, ссылки на шаг-сессии видны в чате и в панели правого сайдбара.",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
+    "./lib/*.js": "./lib/*.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
+    "lib",
     "cordis.patch.yml",
     "locale",
+    "docs",
     "README.md",
     "icon.svg"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
     }
   },
   "keywords": [

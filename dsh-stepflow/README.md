@@ -1,70 +1,118 @@
-# dsh-stepflow — Stepflow pipeline (M0)
+# dsh-stepflow — Stepflow pipeline
 
-Dzhdesign and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1).
-This package is the bundle from §11; version **0.1.0 covers M0 — проверка швов** (§12).
+Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
+User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
+Package version **0.2.0** carries **M0–M5 code**; M0 seams were verified live, M1–M5 are
+covered by unit tests, the live GUI run is the remaining verification step.
 
-## What M0 does
+One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
+session**, created and closed strictly in sequence; the plugin runs the step's `verify`
+command in the workspace and gates acceptance on its **exit code**; a red verify buys one
+repair turn, then a failure record, and the pipeline continues. Step session links appear
+in the planner chat (clickable `dsh-session:` mentions) and in the right-sidebar panel.
 
-One command in a planner session:
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `/stepflow-plan <plan text>` | declare the plan from your own message (verbatim) and start the pipeline |
+| `/stepflow-status` | steps, statuses, cursor, summaries, failures |
+| `/stepflow-stop [reason]` | stop: plan goes to `paused`, no new sessions are created |
+| `/stepflow-resume` | continue from the cursor; clears `paused` / `awaiting_ack` / `blocked` / `aborted` |
+| `/stepflow-retry <n> [note]` | re-run a step in a clean session `stepflow-<planId>-<n>-r<k>` |
+| `/stepflow-pool <size>` | create pool blanks for `sessionSource: pool` |
+| `/stepflow-m0 [text]` | M0 seam check: create+rename+prompt of one step session, event log |
+
+Model tools: `plan_declare` (accepts only text you said in this session — hash-checked),
+`plan_status`, `plan_stop`, `plan_resume`, `plan_retry`, `plan_pool`, `step_done`
+(executor report: `status`, `summary`, `evidence`, `verifyOutput`, `touchedFiles` — evidence,
+never acceptance).
+
+Marker grammar (user-visible contract): `%%N` = `%%` + digits, any position in the line;
+strict numbering by default; `verify: <command>` may sit inline at the end of the body;
+`verify: -` means no acceptance gate.
+
+## Pipeline rules (§8)
+
+- green verify → `done`, commit `step N: <title>`, summary;
+- no verify command → `unverified` (no gate, pipeline continues);
+- red verify → one repair turn in the same session, then `.plan/failures/NN.md`, `failed`, continue;
+- `blocked` (step stuck) and `aborted` (user interruption) → the pipeline halts; resuming with
+  your instructions is your call, the plugin decides nothing;
+- 3 consecutive `failed` → `consecutive_failures` halt; ceilings: `maxTurnsPerStep`, `maxSteps`,
+  `tokenBudgetPlan`, verify and seam timeouts.
+
+State lives in the workspace: `.plan/state.json` (CAS revision), `ROADMAP.md`, `tasks/NN.md`,
+`summaries/NN.md`, `failures/NN.md`, `logs/NN.jsonl`, `reports/NN.json`. The plan registry is
+outside the package: `$DSH_HOME/stepflow/plans.json` (`STEPFLOW_REGISTRY_FILE` overrides), so
+state survives plugin updates and host restarts; after a restart in-flight steps return to
+`ready` and the pipeline continues from the cursor (`autoResumeAfterRestart`).
+
+## Tests
 
 ```
-/stepflow-m0 [text for the step session]
+node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs
 ```
 
-It exercises every seam the pipeline needs, and returns a receipt:
-
-1. `sessionController.create({ sessionId: "stepflow-<planId>-1", cwd, agentPreset: "step-worker" })` —
-   a normal sidebar session in **this session's working directory** on the bundle's own preset.
-2. `sessionController.rename({ sessionId, title: "1/1 · M0 seam" })` — measures the
-   create→rename visibility window (risk §13.4).
-3. `ctx.on('session/event', …)` subscribed **before** the prompt, filtered by the step session id.
-4. `sessionController.prompt({ requestId, sessionId, mode: "queue", content })` — acceptance
-   acknowledged, completion awaited via the durable `turn/end`.
-5. Every step-session event appended to `.plan/m0-log.jsonl` in the workspace.
-6. Command text reports: preset, cwd, create/rename/prompt durations, the `turn/end` reason
-   (full map: completed / aborted / blocked / error / max-tokens / interrupted / forked) and the event list.
-
-The M0 step prompt asks for a plain `M0-OK` reply — no tools, so the `step-worker` preset is
-persona-only. Worker tools (fs, shell, todo) arrive with M2, when steps run real task bodies.
+84 tests, no DSH needed: the driver runs against fake seams (session creation, `turn/end`,
+verify, git), the plan registry is redirected to a temp file. `node --check client.js` parses
+the client bundle.
 
 ## Seams verified against the installed DSH source
 
 | Seam | Source read |
 |---|---|
 | plugin right to call `create` | `dsh-schedule/src/runtime.ts:470-479` calls the same service in-process |
-| service name `sessionController` | `dsh-api-session-controller/src/index.ts:179` (`super(ctx, 'sessionController', …)`) |
-| `SessionCreateRequest` fields | `…/src/types.ts:268-277` (`workspaceId? ∪ cwd`, `sessionId?`, `agentPreset?`) |
-| `SessionCreateValue` names the session actually used | `…/src/types.ts:280-285` |
+| service name `sessionController` | `dsh-api-session-controller/src/index.ts:179` |
+| `SessionCreateRequest` / `SessionCreateValue` | `…/src/types.ts:268-285` |
 | rename request/value | `…/src/types.ts:298-307` |
-| prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; `prompt()` sets source `{kind:'user', rpcId}` — `index.ts:467-492` |
+| prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; source `{kind:'user', rpcId}` — `index.ts:467-492` |
 | durable `session/event` with `(session, event)` | `dsh-session/src/index.ts:79` |
-| `turn/end` reasons | `dsh-session/src/types.ts:206-235` (merge-extensible map) |
-| preset declaration row | `@deepseek-ai/dsh-agent-preset/README.md`; web ships presets as patch rows |
-| web composition provides the controller | `@deepseek-ai/dsh-web-app/cordis.patch.yml:117` (`- id: session-controller`) |
+| `turn/end` reasons (full map) | `dsh-session/src/types.ts:206-235` |
+| preset declaration rows, minimal composition shape | `@deepseek-ai/dsh-agent-preset/README.md`, `dsh-web-app/presets/minimal.patch.yml`, `dsh-doc/references/compositions.md` |
+| read-only route: `register({ kind:'exact', path, resource })` | `@deepseek-ai/dsh-host-webserver/README.md` |
+| client module shape (`window.__ModuleLoader__.load`) | `dsh-doc/templates/decoration/client.js` |
+| portable bundle: no runtime `@deepseek-ai/*` imports | `dsh-github-connect/AGENTS.md` |
+
+## Deliberate deviations from the design skeleton
+
+- state authority is `.plan/state.json` with CAS revision, not `ctx.storageDomain` — a portable
+  bundle cannot import the official storage package at runtime;
+- tool definitions are hand-written (JSON Schema subset), not `defineTool`, same reason;
+- chat cards render through the `conversation.chat.turnTail` list slot, not
+  `uiConversation.events.register`;
+- the panel reads one exact read-only GET route (`/stepflow/state`), no mutation path at all;
+- two bundle rows (`stepflow`, `preset-step-worker`) instead of the design's three.
 
 ## Install
 
-Requires explicit user approval — it changes **every** session in the profile
-(design §11). Host changes need a `dsh web` restart; a fresh bundle can activate over HMR.
+Requires explicit user approval — it changes **every** session in the profile (design §11).
+Host rows need a `dsh web` restart; the client bundle applies over HMR.
 
-- CLI: `dsh plugin --profile web add link:C:\Users\ss\DSHplagins\NewSessionPlug\dsh-stepflow`
 - Harness: ask the agent to run `plugin_manager` → `install_bundle` with this directory.
+- CLI: `dsh plugin --profile web add link:C:\Users\ss\DSHplagins\NewSessionPlug\dsh-stepflow`
 
-## Config (row `stepflow`, loose-validated in M0)
+## Acceptance checklists (design §12)
 
-| Field | Default | Meaning |
-|---|---|---|
-| `stepPresetId` | `step-worker` | preset the step sessions run |
-| `seamTimeoutSeconds` | `600` | how long M0 waits for `turn/end` |
-
-## M0 acceptance checklist (design §12)
-
+M0 (live):
 - [ ] new session visible in the sidebar titled `1/1 · M0 seam`, preset `step-worker`;
 - [ ] `turn/end` recorded in `.plan/m0-log.jsonl` and in the command receipt;
-- [ ] plugin's right to `create` confirmed live (no permission/Remote gate on direct service calls).
+- [ ] plugin's right to `create` confirmed live.
 
-## Roadmap
+M1–M2 (live):
+- [ ] `/stepflow-plan` from a human message creates `.plan/` files, declares steps, starts the pipeline;
+- [ ] steps run in separate sessions in strict order, titled `n/N · title`, visible in the sidebar;
+- [ ] red verify → one repair turn → failure record → pipeline continues;
+- [ ] `blocked`/`aborted` halt with `stopReason`; three `failed` halt.
 
-M1 parser `%%N` + `.plan/` state → M2 driver + verify + gate §8 → M3 `dsh-session:` links →
-M4 right-sidebar panel → M5 restart resilience. The `parser/state/driver/contract` module split
-in the design skeleton arrives with M1; M0 stays a single file on purpose.
+M3 (live):
+- [ ] planner chat shows clickable `@[Шаг N](dsh-session:…)` links per closed step;
+- [ ] the step prologue carries the objective, cwd, prev-step link, summary paths, failure warnings.
+
+M4 (live, GUI):
+- [ ] right-sidebar tab "Stepflow pipeline" lists steps, statuses, cursor; clicking opens the session;
+- [ ] turn-tail card in the planner chat reflects the current step; hidden when no plan.
+
+M5 (live):
+- [ ] after `dsh web` restart the plan resumes from the cursor; in-flight steps return to `ready`;
+- [ ] archived/unreachable step session yields `blocked`, not a silent success.

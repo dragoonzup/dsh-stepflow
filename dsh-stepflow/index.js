@@ -1,46 +1,50 @@
 /**
- * stepflow — host half (M0: проверка швов, дизайн §12 M0).
+ * stepflow — хост-половина плагина (дизайн PLUGIN-DESIGN.ru.md, в1.1).
  *
- * M0 назначен снять риски §13.1–4 живым прогоном:
- *  - имеет ли плагин право вызывать ctx.sessionController.create (прецедент:
- *    dsh-schedule runtime.ts:471 делает ровно это в том же процессе);
- *  - поля SessionCreateRequest {cwd?, sessionId?, agentPreset?} → {sessionId};
- *  - полный список turn/end причин (dsh-session/src/types.ts:206-235);
- *  - окно create→rename и видимость сессии в сайдбаре.
+ * Один планировщик держит план с маркерами `%%N`; каждый шаг исполняется в
+ * ОТДЕЛЬНОЙ сессии DSH, создаваемой и закрываемой строго по очереди; приёмку
+ * решает код возврата `verify`, который плагин запускает сам; ссылка на сессию
+ * шага публикуется в чат планировщика и видна в сайдбаре.
  *
- * Команда /stepflow-m0 [текст]:
- *  1. create: сессия stepflow-<planId>-1 в рабочем каталоге текущей сессии,
- *     на пресете step-worker (объявлен в cordis.patch.yml этого бандла);
- *  2. rename: заголовок "1/1 · M0 seam" (окно видимости New Session → имя);
- *  3. prompt: queue-режим, текст шага (по умолчанию «ответь M0-OK»);
- *  4. подписка ctx.on('session/event') до терминального turn/end;
- *  5. все события шаговой сессии — в .plan/m0-log.jsonl рабочего каталога;
- *  6. итог (причина turn/end, длительности) возвращается прямо в ответ команды.
+ * Что здесь живёт (M1–M5):
+ *  - строки команд: /stepflow-plan, /stepflow-status, /stepflow-stop,
+ *    /stepflow-resume, /stepflow-retry, /stepflow-pool (+ /stepflow-m0 — проверка швов M0);
+ *  - инструменты модели `plan_*` и `step_done` (lib/tools.js);
+ *  - слушатель durable-событий: прямое сообщение человека с маркерами строит план (lib/plans.js);
+ *  - роут `GET /stepflow/state` для панели (lib/http.js);
+ *  - возобновление после рестарта хоста (lib/driver.js + реестр планов).
  *
- * Драйвер, парсер %%N, verify и гейт §8 — M1/M2. Здесь только швы.
+ * Официальные пакеты в рантайме не импортируются (правило портативного бандла):
+ * работаем на Service-интерфейсах Cordis и стабильных формах sessionController.
+ * Регистрируемое принадлежит `ctx.effect`; слушатели снимаются на выгрузку.
  */
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { resolveConfig } from './lib/config.js'
+import { makeDeps } from './lib/seams.js'
+import { createPlanService, PlanError } from './lib/plans.js'
+import { registerStepflowTools } from './lib/tools.js'
+import { registerStepflowRoute } from './lib/http.js'
+import { pruneRegistry, textSha } from './lib/state.js'
 
 export const name = 'stepflow'
 
-// Опциональные сервисы в статическом inject: без них плагин остаётся
-// неактивным (правило practices.md), а не падает при активации.
-export const inject = ['sessionController', 'commands', 'workingDirectory']
+// Обязательные сервисы в статическом inject: без них плагин неактивен, а не падает
+// (practices.md). `webServer` нужен панели, `tools` — инструментам планировщика.
+export const inject = ['sessionController', 'commands', 'workingDirectory', 'tools', 'webServer']
 
 const DEFAULT_PRESET = 'step-worker'
 const DEFAULT_SEAM_TIMEOUT_S = 600
-const DEFAULT_STEP_TEXT = 'Проверка швов M0. Ответь ровно одной строкой: M0-OK. Не вызывай инструменты и не меняй файлы.'
+const DEFAULT_STEP_TEXT = 'Проверка швов M0. Ответь ровно одной строкой: M0-OK. Не вызови инструменты и не меняй файлы.'
 
-/** Активные слушатели шагов: снимать при выгрузке плагина (practices.md, правило 2). */
+/** Активные слушатели M0-проверки: снимаются при выгрузке (practices.md, правило 2). */
 const activeListeners = new Set()
 
-/** ISO-временная метка для JSONL. */
 function stamp() {
   return new Date().toISOString()
 }
 
-/** Локальный план-идентификатор: дата + 4 hex, как в дизайн §5 (2026-11-30-a1b2). */
+/** ISO-дата + 4 hex (дизайн §5: `2026-11-30-a1b2`). */
 function newPlanId() {
   const now = new Date()
   const ymd = [
@@ -48,11 +52,9 @@ function newPlanId() {
     String(now.getMonth() + 1).padStart(2, '0'),
     String(now.getDate()).padStart(2, '0'),
   ].join('-')
-  const hex = Math.random().toString(16).slice(2, 6)
-  return `${ymd}-${hex}`
+  return `${ymd}-${Math.random().toString(16).slice(2, 6)}`
 }
 
-/** Одна JSONL-запись в .plan/m0-log.jsonl; сбой записи не должен ронять конвейер. */
 function appendSeamLog(dir, record) {
   try {
     mkdirSync(dir, { recursive: true })
@@ -62,7 +64,7 @@ function appendSeamLog(dir, record) {
   }
 }
 
-/** Человекочитаемое описание причины turn/end (полный список — dsh-session types 206-235). */
+/** Человекочитаемое описание причины `turn/end` (полный список: dsh-session types 206-235). */
 function describeReason(reason) {
   if (reason === null || reason === undefined) return 'unknown'
   switch (reason.kind) {
@@ -86,8 +88,8 @@ function describeReason(reason) {
 }
 
 /**
- * Подписка на события одной шаговой сессии (durable-события, не поллинг).
- * @returns Promise с итогом { outcome, reasonText, events } и stop() для снятия.
+ * Подписка на события одной шаговой сессии (durable, не поллинг).
+ * @returns Promise итога { outcome, reasonText, events } и stop() для снятия.
  */
 function watchSeamSession(ctx, sessionId, dir, planId, n) {
   const events = []
@@ -118,7 +120,7 @@ function watchSeamSession(ctx, sessionId, dir, planId, n) {
   return handle
 }
 
-/** Одна проверка швов. Ошибки RemoteError прокидываются в текст команды кодом. */
+/** Одна проверка швов M0: create → rename → prompt → durable turn/end, с таймаутом. */
 async function runSeamCheck(ctx, config, invocation) {
   const presetId = typeof config.stepPresetId === 'string' && config.stepPresetId.trim() !== ''
     ? config.stepPresetId.trim()
@@ -134,26 +136,18 @@ async function runSeamCheck(ctx, config, invocation) {
   const stepText = invocation.rawInput.trim() !== '' ? invocation.rawInput.trim() : DEFAULT_STEP_TEXT
   const t0 = Date.now()
 
-  // 1. create — сессия в рабочем каталоге планировщика, на пресете шаг-исполнителя.
-  const created = await ctx.sessionController.create({
-    sessionId,
-    cwd,
-    agentPreset: presetId,
-  })
+  const created = await ctx.sessionController.create({ sessionId, cwd, agentPreset: presetId })
   const createdId = created.sessionId
   const createdMs = Date.now() - t0
   appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/create', createdMs, agentPreset: created.agentPreset })
 
-  // 2. rename — фиксируем окно create→rename (риск §13.4: сессия видима как New Session).
   const t1 = Date.now()
   await ctx.sessionController.rename({ sessionId: createdId, title: '1/1 · M0 seam' })
   const renamedMs = Date.now() - t1
   appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/rename', renamedMs, title: '1/1 · M0 seam' })
 
-  // 3. подписка ДО prompt: не пропустить быстрый turn/end.
   const watch = watchSeamSession(ctx, createdId, dir, planId, 1)
 
-  // 4. prompt — принятие ≠ завершение; ждём durable turn/end.
   const t2 = Date.now()
   await ctx.sessionController.prompt({
     requestId: `stepflow-${planId}-1-${Date.now()}`,
@@ -164,7 +158,6 @@ async function runSeamCheck(ctx, config, invocation) {
   const promptedMs = Date.now() - t2
   appendSeamLog(dir, { planId, n: 1, sessionId: createdId, event: 'm0/prompt', promptedMs })
 
-  // 5. ждём turn/end с таймаутом; на выходе — полный итог швов в текст команды.
   let timer
   const raced = await Promise.race([
     watch.outcome,
@@ -187,19 +180,151 @@ async function runSeamCheck(ctx, config, invocation) {
   return { kind: ok ? 'success' : 'error', text: lines.join('\n') }
 }
 
-export function apply(ctx, config = {}) {
-  const disposeCommand = ctx.commands.register({
-    definitionId: '@local/dsh-stepflow/m0',
-    name: 'stepflow-m0',
-    description: 'M0 seam check: создаёт сессию шага (create+rename+prompt) и пишет её turn/end в .plan/m0-log.jsonl',
-    input: { hint: '[текст для шаговой сессии]' },
-    handler: (invocation) => runSeamCheck(ctx, config, invocation),
+/**
+ * Память «что человек говорил в этой сессии» для проверки доверия plan_declare (§6):
+ * держим только хэши последних сообщений, с TTL; полные тексты не храним.
+ */
+function createHumanTextMemory(ttlMs = 15 * 60 * 1000, maxPerSession = 8) {
+  const bySession = new Map()
+  return {
+    remember(sessionId, text) {
+      if (typeof sessionId !== 'string' || sessionId === '' || typeof text !== 'string') return
+      const entry = bySession.get(sessionId) ?? { hashes: [], at: 0 }
+      entry.hashes.push(textSha(text))
+      if (entry.hashes.length > maxPerSession) entry.hashes.splice(0, entry.hashes.length - maxPerSession)
+      entry.at = Date.now()
+      bySession.set(sessionId, entry)
+    },
+    hashes(sessionId) {
+      const entry = bySession.get(sessionId)
+      if (entry === undefined) return []
+      if (Date.now() - entry.at > ttlMs) {
+        bySession.delete(sessionId)
+        return []
+      }
+      return entry.hashes
+    },
+    clear() {
+      bySession.clear()
+    },
+  }
+}
+
+/** Форматирование ошибки плана в текст команды: код + что делать дальше. */
+function planErrorText(error) {
+  const code = error instanceof PlanError || typeof error?.code === 'string' ? String(error.code) : 'PLAN_ERROR'
+  const message = String(error?.message ?? error)
+  return `${code}\n${message}`
+}
+
+export function apply(ctx, rawConfig = {}) {
+  const { config, warnings } = resolveConfig(rawConfig)
+  for (const warning of warnings) console.warn(`stepflow: конфигурация: ${warning}`)
+
+  const deps = makeDeps(ctx, config)
+  const memory = createHumanTextMemory()
+  const service = createPlanService({
+    ctx,
+    deps,
+    getConfig: () => config,
+    log: (level, text) => console[level === 'error' ? 'error' : 'warn']?.(text) ?? console.log(text),
+    rememberHumanText: (sessionId, text) => memory.remember(sessionId, text),
+    recentHumanHashes: (sessionId) => memory.hashes(sessionId),
   })
+
+  const cwdOf = (invocation) => ctx.workingDirectory.get(invocation.agent.session)
+
+  const command = (definitionId, name, description, input, handler) => ctx.commands.register({
+    definitionId: `@local/dsh-stepflow/${definitionId}`,
+    name,
+    description,
+    input,
+    handler,
+  })
+
+  const disposers = []
+
+  disposers.push(command('m0', 'stepflow-m0', 'Проверка швов M0: создаёт сессию шага (create+rename+prompt) и пишет её turn/end в .plan/m0-log.jsonl', { hint: '[текст для шаговой сессии]' },
+    (invocation) => runSeamCheck(ctx, config, invocation)))
+
+  disposers.push(command('plan', 'stepflow-plan', 'Объявить план из текста планировщика (строки «%%N Заголовок: тело», опционально `verify: команда`) и запустить конвейер', { hint: '[полный текст плана]' },
+    (invocation) => {
+      const workspace = cwdOf(invocation)
+      const text = invocation.rawInput ?? ''
+      memory.remember(invocation.agent.session.id, text)
+      return service.declare({ workspace, text, plannerSessionId: invocation.agent.session.id })
+        .then((result) => ({ kind: 'success', text: result.text }))
+        .catch((error) => ({ kind: 'error', text: planErrorText(error) }))
+    }))
+
+  disposers.push(command('status', 'stepflow-status', 'Состояние плана: шаги, статусы, курсор, сводки и поломки', {},
+    (invocation) => service.status({ workspace: cwdOf(invocation) })
+      .then((result) => ({ kind: 'success', text: result.text }))
+      .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
+
+  disposers.push(command('stop', 'stepflow-stop', 'Остановить конвейер: план в paused, новые сессии не создаются', { hint: '[причина]' },
+    (invocation) => service.stop({ workspace: cwdOf(invocation), reason: invocation.rawInput })
+      .then((result) => ({ kind: 'success', text: result.text }))
+      .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
+
+  disposers.push(command('resume', 'stepflow-resume', 'Продолжить план с курса (снимает paused/awaiting_ack/blocked/aborted)', {},
+    (invocation) => service.resume({ workspace: cwdOf(invocation) })
+      .then((result) => ({ kind: 'success', text: result.text }))
+      .catch((error) => ({ kind: 'error', text: planErrorText(error) }))))
+
+  disposers.push(command('retry', 'stepflow-retry', 'Повторить шаг в чистой сессии stepflow-<planId>-<n>-r<k>', { hint: '<номер шага> [что исправлено]' },
+    (invocation) => {
+      const parts = (invocation.rawInput ?? '').trim().split(/\s+/)
+      const n = Number.parseInt(parts[0] ?? '', 10)
+      if (!Number.isFinite(n)) return Promise.resolve({ kind: 'error', text: 'нужен номер шага: /stepflow-retry 2' })
+      const note = parts.slice(1).join(' ') || undefined
+      return service.retry({ workspace: cwdOf(invocation), n, note })
+        .then((result) => ({ kind: 'success', text: result.text }))
+        .catch((error) => ({ kind: 'error', text: planErrorText(error) }))
+    }))
+
+  disposers.push(command('pool', 'stepflow-pool', 'Создать болванки сессий для пути sessionSource=pool', { hint: '<количество>' },
+    (invocation) => {
+      const size = Number.parseInt((invocation.rawInput ?? '').trim(), 10)
+      if (!Number.isFinite(size)) return Promise.resolve({ kind: 'error', text: 'нужно число: /stepflow-pool 3' })
+      return service.pool({ workspace: cwdOf(invocation), size })
+        .then((result) => ({ kind: 'success', text: result.text }))
+        .catch((error) => ({ kind: 'error', text: planErrorText(error) }))
+    }))
+
+  disposers.push(registerStepflowTools(ctx, service, deps, () => config))
+  disposers.push(registerStepflowRoute(ctx, service))
+
+  // Durable-события: прямое сообщение человека с маркерами = план (не поллинг).
+  disposers.push(ctx.on('session/event', (session, event) => {
+    try {
+      service.onSessionEvent(session, event)
+    } catch (error) {
+      console.warn(`stepflow: разбор события не удался: ${String(error?.message ?? error)}`)
+    }
+  }))
+
+  // M5: после рестарта хоста — реестр, снятие залипших статусов, продолжение с курса.
+  // Откладываем: к моменту активации плагина сессии ещё не обязаны быть загружены.
+  const resumeTimer = setTimeout(() => {
+    pruneRegistry()
+    service.resumeAfterRestart().then((resumed) => {
+      if (resumed.length > 0) console.log(`stepflow: возобновлены после перезапуска планы: ${resumed.join(', ')}`)
+    }).catch((error) => console.warn(`stepflow: возобновление не удалось: ${String(error?.message ?? error)}`))
+  }, 2000)
+  disposers.push(() => clearTimeout(resumeTimer))
 
   // Владелец регистраций — контекст плагина; очистка на выгрузку (practices.md, правило 2).
   ctx.effect(() => () => {
-    disposeCommand()
+    for (const dispose of disposers.reverse()) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (error) {
+        console.warn(`stepflow: очистка не удалась: ${String(error?.message ?? error)}`)
+      }
+    }
     for (const handle of [...activeListeners]) handle.stop()
     activeListeners.clear()
-  }, 'stepflow: m0 command & listeners')
+    memory.clear()
+  }, 'stepflow: команды, инструменты, роут, слушатель, возобновление')
 }

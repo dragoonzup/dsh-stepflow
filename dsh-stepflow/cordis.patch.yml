@@ -1,32 +1,95 @@
-# @local/dsh-stepflow — bundle patch layer (M0).
+# @local/dsh-stepflow — слой патча бандла.
 #
-# Installing this package into a profile (plugin_manager install_bundle with
-# this directory) appends it to the profile bundle list, and this patch becomes
-# that bundle's layer. Two rows are inserted:
+# Установка пакета в профиль (plugin_manager install_bundle на этот каталог)
+# добавляет его в список бандлов, и этот патч становится слоем бандла.
+# Вставляются две строки:
 #
-#  - `stepflow` loads the package's main entry: the host plugin that registers
-#    the `/stepflow-m0` seam-check command (create + rename + prompt on a new
-#    step Session, and a durable turn/end log).
-#  - `stepflow-preset` declares the `step-worker` agent preset for step
-#    sessions. M0 gives it only a persona (the seam prompt asks for a pure
-#    text reply); the worker tool set (fs, shell, todo, present) arrives with
-#    M2 when steps run real task bodies with full workspace autonomy.
+#  - `stepflow` — хост-плагин: команды /stepflow-*, инструменты `plan_*` и
+#    `step_done`, слушатель сообщений планировщика, роут панели, конвейер шагов.
+#    Значения config — поля строки `stepflow` (полный список и смысл — README §Конфигурация
+#    и PLUGIN-DESIGN.ru.md §10); сюда вынесены только те, что меняются чаще всего.
+#  - `preset-step-worker` — объявление пресета `step-worker` (содержимое `config`
+#    полностью, как в compositions.md; id строки по конвенции `preset-<id>`).
+#    Исполнитель шага получает полную автономию в воркспейсе: файлы, оболочка,
+#    todo, компакция. Веб-инструментов и субагентов нет: шаг делает ровно своё тело.
+#    Форма группы persistent-shell повторяет официальный `minimal.patch.yml`
+#    dsh-web-app (bash на Windows отключён, pwsh — вне Windows).
 #
-# The official `@deepseek-ai/*` rows resolve from the dsh installation; the
-# bundle declares no dependencies on them.
+# Официальные строки `@deepseek-ai/*` берутся из установки dsh; бандл никаких
+# зависимостей на них не объявляет.
 - insert:
     - id: stepflow
       name: '@local/dsh-stepflow'
       config:
         stepPresetId: step-worker
-    - id: stepflow-preset
+        numbering: strict
+        publishLinks: true
+        vcsMode: require_clean
+    - id: preset-step-worker
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: step-worker
         name: Step worker
+        description: Исполнитель одного шага конвейера stepflow: полная автономия в воркспейсе, ровно тело шага, без веб-инструментов и субагентов.
         order: 8
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are one step of a stepflow pipeline. You receive exactly one step body in a fresh context; complete exactly that body, nothing more.
+              prefix: |-
+                You are one step of a stepflow pipeline. You receive exactly one step body in a fresh context.
+                Complete exactly that body and nothing more: no extra refactoring, no new features, no scope creep.
+                Work in the session workspace with full file and shell autonomy.
+                If the step names a verify command, the plugin runs it outside your session: your own `step_done`
+                report is evidence, never acceptance. Write the summary file named in the prologue before you finish,
+                then call `step_done` with status, summary, evidence, verify output and touched files.
+                If the body cannot be completed, report `step_done` with status=blocked and the proof.
+                Do not declare the step accepted yourself.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: true
+              edit: true
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+          - id: persistent-shell
+            name: cordis:group
+            group: true
+            isolate:
+              terminals: true
+            config:
+              - id: pty
+                name: '@deepseek-ai/dsh-terminal'
+              - id: terminal-bash
+                name: '@deepseek-ai/dsh-terminal-bash'
+                disabled: !!js process.platform === 'win32'
+                config:
+                  timeoutMs: 300000
+              - id: persistent-bash
+                name: '@deepseek-ai/dsh-tool-bash-persistent'
+                disabled: !!js process.platform === 'win32'
+                config:
+                  timeoutMs: 300000
+              - id: terminal-pwsh
+                name: '@deepseek-ai/dsh-terminal-bash'
+                disabled: !!js process.platform !== 'win32'
+                config:
+                  shellDialect: pwsh
+                  timeoutMs: 300000
+              - id: persistent-pwsh
+                name: '@deepseek-ai/dsh-tool-pwsh-persistent'
+                disabled: !!js process.platform !== 'win32'
+                config:
+                  timeoutMs: 300000

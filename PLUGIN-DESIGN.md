@@ -2,9 +2,15 @@
 
 [Русский](PLUGIN-DESIGN.ru.md) | English
 
-Status: **design document complete — v1.0**, 2026-11-30. All product decisions are fixed
-(§14.1), no open questions. No code written, nothing installed, profile unchanged — per your
-instruction the document is finished without code and without installation. History:
+Status: **implementation status v1.2 — code M1–M5 written, live run pending**, 2026-11-30
+(the Russian [`PLUGIN-DESIGN.ru.md`](PLUGIN-DESIGN.ru.md) is the authoritative document).
+All product decisions are fixed
+(§14.1), no open questions. Package `dsh-stepflow` 0.2.0 carries M0–M5: parser `%%N`, `.plan/`
+state with CAS revision plus a plan registry outside the package, the driver with `verify`
+acceptance and the §8 gate, the step prologue, `dsh-session:` links, the right-sidebar panel
+and turn-tail card, restart resilience. Unit layer: `node --test tests/` — 84 tests, the driver
+runs against fake seams. Nothing installed yet, profile unchanged — installing the bundle needs
+your explicit approval, then the live GUI run closes the §12 checklists. History:
 v0.1 → v0.2 — the single-line mobile contract (§2.1) and the marker `%%N` replacing `@@N`
 (collision with `@label` mentions and `@path` file links); v0.2 → v0.3 — your decisions as a
 list (the `..N` alias removed, numbering `strict`); v0.3 → v1.0 — full step-session autonomy
