@@ -2,10 +2,13 @@
 
 [English](PLUGIN-DESIGN.md) | Русский
 
-Статус: **документ завершён — дизайн v1.1**, 2026-11-30. Все продуктовые решения
-зафиксированы (§14.1), открытых вопросов нет; риски §13 закрыты решениями, три из них
-остались на проверку швов (M0). Код не написан, ничего не установлено, профиль не изменялся —
-по вашему указанию документ доводится до конца без кода и установок.
+Статус: **дизайн v1.1 — M0 в работе**, 2026-11-30. Все продуктовые решения
+зафиксированы (§14.1), открытых вопросов нет; риски §13.1–4 дополнительно закрыты по
+исходникам установленного DSH (детали в §4 и §16), три риска остались на живую проверку
+швов (M0). Написан каркас бандла `dsh-stepflow/` (команда `/stepflow-m0` → create + rename +
+prompt, лог `turn/end` в `.plan/m0-log.jsonl`, пресет `step-worker`), поднят git-репозиторий,
+первый коммит `bee9ed9`. Ничего не установлено, профиль не изменялся — установка бандла
+требует вашего явного разрешения (§11).
 История: v0.1 → v0.2 — однострочный мобильный контракт (§2.1) и маркер `%%N` вместо `@@N`;
 v0.2 → v0.3 — список ваших решений (алиас `..N` убран, нумерация `strict`); v0.3 → v1.0 —
 автономия шаг-сессий в воркспейсе, «одна починка → фиксация поломки → следующий шаг», панель
@@ -14,7 +17,8 @@ v1.0 → v1.1 — разбор рисков §13: пул болванок как
 плагин, шаг = модуль с правом остаться непроверенным, коммит на шаг и откат проваленного,
 автопродолжение после рестарта, потолок 3 `failed` подря́д, ручная остановка = `paused` с
 ожиданием ваших указаний, шаг-сессии не архивируются. Всё, что помечено «проверено», прочитано
-в установленном DSH `0.2.2-rc.5` (пути и цитаты — в §15).
+в установленном DSH `0.2.2-rc.5` (пути и цитаты — в §15);
+v1.1 → M0 — каркас бандла написан и закоммичен, швы §13.1–4 прочитаны по исходникам (§16).
 
 ---
 
@@ -466,3 +470,21 @@ arXiv:2411.04468, `eyaltoledano/claude-task-master`, `ghuntley.com/ralph`, `snar
 GitHub spec-kit issues #1476/#3068.
 
 Полный обзор существующих систем: [../research/planner-fresh-contexts.md](../research/planner-fresh-contexts.md).
+
+## 16. Швы M0, прочитанные в M0-сессии (2026-11-30)
+
+Дополнение к §15, снятое в сессии начала разработки (DSH `0.2.2-rc.5`, profile `web`):
+
+| Риск/шов | Найденное | Источник |
+|---|---|---|
+| §13.1 право `create` | плагин вызывает сервис в том же процессе: `dsh-schedule` делает `ctx.get('sessionController').create({sessionId, cwd, agentPreset})` и затем активирует сессию; Remote-гейты (`remoteAccess`) на прямые вызовы сервиса не распространяются | `@deepseek-ai/dsh-schedule/src/runtime.ts:470-479` |
+| имя сервиса | `super(ctx, 'sessionController', { namespace: 'session' })`; инъекция `sessionController` уже используется плагинами (`dsh-schedule`, `dsh-client-ui-deliverables`, `dsh-experimental-client-ui-cot-translation`) | `dsh-api-session-controller/src/index.ts:179` |
+| §13.2 поля create | `SessionCreateRequest { workspaceId? ⊕ cwd, sessionId?, agentPreset? }` → `SessionCreateValue { sessionId, agentPreset? }`; именованный `sessionId` без сохранённой сессии становится идентичностью новой — id `stepflow-<planId>-<n>` легален; `cwd` и `workspaceId` взаимоисключающи | `dsh-api-session-controller/src/types.ts:268-285` |
+| rename | `{ sessionId, title }` → `{ title, seq }` | `…/src/types.ts:298-307` |
+| prompt | `{ requestId, sessionId, mode: 'queue'\|'steer', content: PromptContentPart[] }`; источник события — `{ kind: 'user', rpcId }`, т.е. сообщение с человека, не инжект модели; «Acceptance acknowledges insertion, not execution or completion» | `…/src/types.ts:80-88, 324-337`, `src/index.ts:467-492`, README |
+| §13.3 причины turn/end | полный список: `completed`, `aborted{reason: user\|parent\|hook\|disposed\|legacy}`, `blocked`, `error{kind:'error', error: LlmFailure}`, `'max-tokens'`, `interrupted` (закрытие осиротевшего тура после краха), `forked` (только форк-сиды); карта merge-extensible | `@deepseek-ai/dsh-session/src/types.ts:193-238` |
+| события чужой сессии | Cordis-событие `'session/event'(session, event)` — слушают `dsh-goal`, `dsh-goal-round-driver`, `dsh-headless`, `dsh-acp` и др.; фильтр по `session.id` | `@deepseek-ai/dsh-session/src/index.ts:79` |
+| cwd планировщика | сервис `workingDirectory`: `ctx.workingDirectory.get(session)` | `dsh-api-terminal-controller/src/index.ts:156` и т.д. |
+| команда | `ctx.commands.register({ definitionId, name, description, input, handler })`; `handler(invocation{agent, rawInput, attachments, signal})` → `{kind:'success'\|'error', text}`, асинхронный handler разрешён | `dsh-commands/src/index.ts:41-78, 285-296`, прецедент `dsh-command-goal/src/index.ts:190-198` |
+| пресет шаг-сессий | строка `- name: '@deepseek-ai/dsh-agent-preset'` c `config.id` + `config.plugins`; веб-композиция объявляет standard/minimal/ptc/cordis отдельными patch-файлами — наш `step-worker` объявляется строкой бандла | `dsh-agent-preset/README.md`, `dsh-web-app/presets/*.patch.yml` |
+| окно create→rename | прямого механизма атомарного имени в коде нет: видимое имя даёт `rename`/`sessionTitle`; окно фиксируется живым замером в `/stepflow-m0` (риск остаётся живым) | — |
