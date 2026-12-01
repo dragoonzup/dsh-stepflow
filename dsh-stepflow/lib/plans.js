@@ -33,6 +33,18 @@ export class PlanError extends Error {
   }
 }
 
+/**
+ * Предупреждения парсера — объекты `{code, detail, position}`; в квитанции планировщику
+ * нужна строка: `[object Object]` в ответе на объявление плана читателю бесполезен.
+ */
+function formatWarning(warning) {
+  if (typeof warning === 'string') return warning
+  const code = warning?.code ?? 'WARNING'
+  const detail = warning?.detail ?? warning?.message ?? ''
+  const position = Number.isInteger(warning?.position) ? ` (позиция ${warning.position}, следующий свободный номер ${warning.nextFree})` : ''
+  return detail === '' ? `${code}${position}` : `${code}: ${detail}${position}`
+}
+
 /** Петли этого процесса: planId → Promise. Нужны для статуса и защиты от двойного старта. */
 const loops = new Map()
 
@@ -163,7 +175,7 @@ export function createPlanService(io) {
       writePlanFiles(state)
       registerPlan({ planId, workspace, plannerSessionId: plannerSessionId ?? null })
 
-      const warnings = [...(parsed.warnings ?? [])]
+      const warnings = (parsed.warnings ?? []).map(formatWarning)
       if (archiveNote !== null) warnings.push(archiveNote)
       if (state.stopReason === 'awaiting_ack') {
         return { started: false, planId, text: receipt(state, warnings.join('\n')) }
@@ -343,8 +355,15 @@ export function createPlanService(io) {
       if (event?.type !== 'user/message') return
       const sessionId = session?.id
       if (typeof sessionId !== 'string' || sessionId === '') return
-      // Шаг-сессии и служебные сессии плана план не объявляют.
-      if (/^stepflow-/.test(sessionId)) return
+      // Шаг-сессии плана план не объявляют. Префикс `stepflow-` для этого ненадёжен:
+      // пользовательская сессия может носить такое имя (шаговая сессия M0, ставшая
+      // чатом планировщика), и тогда маркеры человека игнорируются молча. Шаг-сессию
+      // берём из реестра планов: её шаг прописан в состоянии.
+      const owned = findPlanBySession(sessionId)
+      if (owned !== null && owned !== undefined) {
+        const ownerState = loadState(owned.workspace)
+        if (ownerState !== null && ownerState.steps.some((step) => step.sessionId === sessionId)) return
+      }
       const text = textOfUserMessage(event)
       if (text === '' || !isDirectHumanMessage(event)) return
       io.rememberHumanText?.(sessionId, text)

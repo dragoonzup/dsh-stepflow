@@ -71,7 +71,11 @@ export function registerStepflowTools(ctx, service, deps, getConfig) {
         if (!service.verifyDeclaredText(session?.id, text)) {
           throw codeError('PLAN_TEXT_MISMATCH', 'PLAN_TEXT_MISMATCH: текст плана не совпадает ни с одним из последних сообщений человека в этой сессии. plan_declare принимает только то, что сказал человек, дословно.')
         }
-        const result = await service.declare({ workspace: cwd, text, plannerSessionId: session?.id, ack: args?.ack === true })
+        // ack доходит и строкой, и числом: строгий кодек инструмента не гарантирует
+        // настоящий boolean, а `args.ack === true` на 'true' даёт молчаливый запуск
+        // конвейера там, где планировщик просил план «объявить и ждать подтверждения».
+        const ack = args?.ack === true || args?.ack === 'true' || args?.ack === 1 || args?.ack === '1'
+        const result = await service.declare({ workspace: cwd, text, plannerSessionId: session?.id, ack })
         return { text: result.text }
       },
     },

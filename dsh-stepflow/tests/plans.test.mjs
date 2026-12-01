@@ -11,7 +11,7 @@ import { mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createPlanService } from '../lib/plans.js'
-import { buildInitialState, saveStateFile, writePlanFiles, loadState } from '../lib/state.js'
+import { buildInitialState, saveStateFile, writePlanFiles, loadState, registerPlan } from '../lib/state.js'
 
 let counter = 0
 function workspace() {
@@ -138,6 +138,28 @@ test('повторный архив того же плана не затирае
   }
 })
 
+test('квитанция declare печатает предупреждения парсера текстом, а не [object Object]', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { clean: true, commits: [] })
+    const result = await service.declare({
+      workspace: root,
+      text: '%%1 Шаг без двоеточия, рядом %% без цифр',
+      plannerSessionId: 'planner-new',
+      ack: true,
+    })
+    assert.doesNotMatch(result.text, /\[object Object]/, 'объект предупреждения в квитанции не печатается')
+    assert.match(result.text, /MARKER_WITHOUT_DIGITS/, 'код предупреждения виден планировщику')
+    assert.equal(loadState(root).steps[0].title, null, 'шаг без двоеточия остаётся без заголовка (фолбэк в панели)')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('PLAN_ALREADY_ACTIVE: активный план не архивируется и остаётся нетронутым', async () => {
   const root = workspace()
   const registry = join(root, 'plans.json')
@@ -152,6 +174,64 @@ test('PLAN_ALREADY_ACTIVE: активный план не архивируетс
     assert.equal(loadState(root).planId, '2026-11-30-bbbb')
     assert.equal(loadState(root).steps[0].status, 'ready', 'открытый шаг не тронут')
     assert.equal(existsSync(join(root, '.plan', 'archive')), false)
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+/** Сбрасывает микрозадачи: onSessionEvent вызывает declare без ожидания. */
+async function flush(times = 12) {
+  for (let i = 0; i < times; i += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('слушатель: шаг-сессия плана молчит, сессия человека с именем stepflow-* объявляет план', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const state = buildInitialState({
+      planId: '2026-11-30-cccc',
+      objective: 'первый план',
+      steps: [{ n: 1, title: 'Шаг', body: 'тело', verify: null }],
+      workspace: root,
+      plannerSessionId: 'planner-old',
+    })
+    state.steps = state.steps.map((step) => ({ ...step, status: 'done', sessionId: 'stepflow-2026-11-30-cccc-1' }))
+    saveStateFile(root, state)
+    writePlanFiles(state)
+    registerPlan({ planId: '2026-11-30-cccc', workspace: root, plannerSessionId: 'planner-old' })
+
+    const service = createPlanService({
+      ctx: { workingDirectory: { get: () => root } },
+      getConfig: () => ({}),
+      log: () => {},
+      rememberHumanText: () => {},
+      recentHumanHashes: () => [],
+      deps: {
+        workspaceStatus: async () => ({ isRepo: false, clean: true, head: null }),
+        commitStep: async () => ({ sha: null, skipped: 'no repo' }),
+        createSession: async () => { throw new Error('fake seams: сессия не создаётся') },
+        announceToPlanner: () => {},
+      },
+    })
+    const event = { type: 'user/message', content: '%%1 Новый шаг: тело', source: { kind: 'user' } }
+    assert.ok(service.isDirectHumanMessage(event), 'событие — прямое человеческое сообщение')
+
+    // Шаг-сессия этого плана: маркеры игнорируются молча, состояние не трогается.
+    service.onSessionEvent({ id: 'stepflow-2026-11-30-cccc-1' }, event)
+    await flush()
+    assert.equal(loadState(root).planId, '2026-11-30-cccc', 'шаг-сессия плана план не объявляет')
+
+    // Сессия человека, названная как шаговая (M0-шов, ставший чатом планировщика):
+    // префикс `stepflow-` больше не глушит маркеры — план объявляется.
+    service.onSessionEvent({ id: 'stepflow-2026-11-30-7fa9-1' }, event)
+    await flush()
+    const after = loadState(root)
+    assert.notEqual(after.planId, '2026-11-30-cccc', 'сессия человека с именем stepflow-* объявляет план')
+    assert.equal(after.plannerSessionId, 'stepflow-2026-11-30-7fa9-1')
+    assert.ok(existsSync(join(root, '.plan', 'archive', 'state-2026-11-30-cccc.json')), 'завершённый план ушёл в архив')
   }
   finally {
     delete process.env.STEPFLOW_REGISTRY_FILE
