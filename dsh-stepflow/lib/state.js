@@ -310,11 +310,23 @@ export function textSha(text) {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${normalized.length}`
 }
 
-/** canonical mention `@[label](dsh-session:<base64url-id>)` (§4, README session-reference). */
+/**
+ * canonical `dsh-session:` URI: base64url от **JSON-строки** id.
+ * DSH декодирует payload как `JSON.parse` и требует каноничности URI
+ * (`dsh-session-reference/src/uri.ts:16-19, 26-41`), поэтому base64url сырого id
+ * отбрасывается: `JSON.parse` падает на `stepflow-…`, и промпт шага умирает как
+ * `SESSION_REFERENCE_INVALID_REFERENCE` («This turn failed»). Портативный бандл не
+ * импортирует пакет DSH в рантайме, так что кодируем сами — тем же алгоритмом.
+ */
+export function sessionReferenceUri(sessionId) {
+  const payload = Buffer.from(JSON.stringify(String(sessionId)), 'utf8').toString('base64url')
+  return `dsh-session:${payload}`
+}
+
+/** canonical mention `@[label](dsh-session:<base64url(JSON-string)>)` (§4, README session-reference). */
 export function sessionMention(label, sessionId) {
-  const encoded = Buffer.from(String(sessionId), 'utf8').toString('base64url')
   const safeLabel = String(label ?? sessionId).replace(/[[\]]/g, '').trim()
-  return `@[${safeLabel}](dsh-session:${encoded})`
+  return `@[${safeLabel}](${sessionReferenceUri(sessionId)})`
 }
 
 // ── реестр планов вне пакета (§5: переживаемость после рестарта хоста) ──────

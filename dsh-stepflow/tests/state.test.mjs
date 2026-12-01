@@ -155,11 +155,60 @@ test('renderStateSummary — ограниченный вывод: статусы
   assert.ok(text.includes('2026-11-30-a1b2'))
 })
 
-test('sessionMention: base64url id и чистая метка', () => {
+test('sessionMention: каноничный URI — base64url от JSON-строки id', () => {
   const mention = sessionMention('Шаг 2', 'stepflow-2026-11-30-a1b2-2')
-  const encoded = Buffer.from('stepflow-2026-11-30-a1b2-2', 'utf8').toString('base64url')
+  const encoded = Buffer.from(JSON.stringify('stepflow-2026-11-30-a1b2-2'), 'utf8').toString('base64url')
   assert.equal(mention, `@[Шаг 2](dsh-session:${encoded})`)
   assert.ok(!/[[\]]/.test(mention.slice(2, mention.indexOf(']')).replace('Шаг 2', '')))
+})
+
+/**
+ * Плоская копия правил `decodeSessionReferenceUri` (dsh-session-reference/src/uri.ts:26-41):
+ * payload обязан быть base64url без паддинга, декодироваться в JSON-строку и быть
+ * каноничным (пересборка = тот же URI). Только такой URI принимает DSH; на всём
+ * остальном промпт шага падает как SESSION_REFERENCE_INVALID_REFERENCE.
+ */
+function decodeSessionReferenceUri(uri) {
+  const scheme = 'dsh-session:'
+  assert.ok(uri.startsWith(scheme), 'схема dsh-session:')
+  const payload = uri.slice(scheme.length)
+  assert.match(payload, /^[A-Za-z0-9_-]+$/, 'payload без паддинга и вне base64url-алфавита')
+  const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+  assert.equal(typeof parsed, 'string', 'decoded id — строка')
+  assert.equal(`${scheme}${Buffer.from(JSON.stringify(parsed), 'utf8').toString('base64url')}`, uri, 'URI каноничен')
+  return parsed
+}
+
+function uriOfMention(mention) {
+  const match = /\((dsh-session:[^)\s]*)\)/.exec(mention)
+  assert.ok(match, `в mention есть URI: ${mention}`)
+  return match[1]
+}
+
+test('dsh-session URI проходит decodeSessionReferenceUri: id возвращается дословно', () => {
+  const ids = [
+    'stepflow-2026-11-30-a1b2-2',
+    'stepflow-2026-11-30-a1b2-1-r1',
+    'session-3a7d02ac-f640-4a38-a42c-9e79fb6add53',
+    'шаг/1 "кавычки" [x] бэкслэш \\',
+  ]
+  for (const id of ids) {
+    assert.equal(decodeSessionReferenceUri(uriOfMention(sessionMention('Шаг 1', id))), id)
+  }
+})
+
+test('client.js кодирует тот же каноничный URI, что и host (parity)', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const b64 = /const base64url = \(id\) => \{[\s\S]*?\n\s*\}/.exec(source)?.[0]
+  const mentionOf = /const mentionOf = \(label, id\) => .*\n/.exec(source)?.[0]
+  assert.ok(b64 && mentionOf, 'в client.js найдены base64url и mentionOf')
+  const build = new Function('TextEncoder', 'btoa', `${b64}\n${mentionOf}\nreturn mentionOf`)(
+    TextEncoder,
+    (binary) => Buffer.from(binary, 'binary').toString('base64'),
+  )
+  const client = build('Шаг 2', 'stepflow-2026-11-30-a1b2-2')
+  assert.equal(client, sessionMention('Шаг 2', 'stepflow-2026-11-30-a1b2-2'))
+  assert.equal(decodeSessionReferenceUri(uriOfMention(client)), 'stepflow-2026-11-30-a1b2-2')
 })
 
 test('textSha: нормализация CRLF, стабильность, различие содержимого', () => {

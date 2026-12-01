@@ -2,10 +2,10 @@
 
 Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.3.0** carries **M0–M5 code**. The seam chain is `create → activate →
+Package version **0.3.1** carries **M0–M5 code**. The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
-see table below). M1–M5 are covered by 100 unit tests; the live GUI run is the remaining
+see table below). M1–M5 are covered by 102 unit tests; the live GUI run is the remaining
 verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
@@ -67,7 +67,7 @@ state survives plugin updates and host restarts; after a restart in-flight steps
 node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs
 ```
 
-100 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+102 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan registry is redirected to a temp
@@ -86,6 +86,7 @@ file. `node --check client.js` parses the client bundle.
 | prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; source `{kind:'user', rpcId}` — `index.ts:467-492` |
 | **`prompt(request, signal)` requires an `AbortSignal`**: `signal.throwIfAborted()` is the first statement, so a call without the signal throws `Cannot read properties of undefined (reading 'throwIfAborted')` | `…/src/index.ts:467-469`; cost us the live run — M0 stopped after `rename`, pipeline step 1 became `blocked` / `unreachable` with exactly that message |
 | durable `session/event` with `(session, event)` | `dsh-session/src/index.ts:79` |
+| **`dsh-session:` mention payload is `base64url(JSON.stringify(id))`**, not `base64url(id)`: the decoder JSON-parses the payload, demands a string, and re-encodes to check the URI is canonical — a raw-id payload is rejected, and because the resolver runs on every direct user message at `agent/pre-step`, the step turn dies at once: `This turn failed — invalid session reference URI "dsh-session:c3RlcGZs…" — Unexpected token 's', "stepflow-2"… is not valid JSON`. The portable bundle cannot import the DSH package at runtime, so `sessionReferenceUri` mirrors that encoder (host `lib/state.js`, client `client.js`), and the state tests round-trip through a flat copy of the DSH decode rules | `dsh-session-reference/src/uri.ts:16-19, 26-41, 69-87`; hook `dsh-session-reference/src/index.ts:128-135, 147-172`; cost us the live run — every step after the first (the prologue carries the prev-step link) fell in under a second with `reportMissing` |
 | `turn/end` reasons (full map) | `dsh-session/src/types.ts:206-235` |
 | preset declaration rows, minimal composition shape | `@deepseek-ai/dsh-agent-preset/README.md`, `dsh-web-app/presets/minimal.patch.yml`, `dsh-doc/references/compositions.md` |
 | `tool-todo` config `allowParallelInProgress` is **required** (no default) | `@deepseek-ai/dsh-tool-todo/src/index.ts:29-43` |

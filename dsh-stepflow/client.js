@@ -169,13 +169,15 @@ window.__ModuleLoader__.load({
           return null
         }
 
+        // DSH ждёт каноничный URI: base64url от JSON-строки id (decode — JSON.parse +
+        // проверка каноничности, dsh-session-reference/src/uri.ts:16-19, 26-41).
         const base64url = (id) => {
           const bytes = new TextEncoder().encode(String(id))
           let binary = ''
           for (const byte of bytes) binary += String.fromCharCode(byte)
           return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
         }
-        const mentionOf = (label, id) => `@[${label}](dsh-session:${base64url(id)})`
+        const mentionOf = (label, id) => `@[${label}](dsh-session:${base64url(JSON.stringify(String(id)))})`
 
         /** Открыть сессию шага: feature-detection клиентских сервисов; откат — буфер обмена. */
         const openSession = async (id) => {
