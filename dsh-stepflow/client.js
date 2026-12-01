@@ -1,6 +1,7 @@
 /**
- * stepflow — клиентская половина (дизайн §9, M4): панель правого сайдбара и
- * карточка в хвосте хода чата планировщика.
+ * stepflow — клиентская половина (дизайн §9, M4): панель правого сайдбара,
+ * карточка в хвосте хода чата планировщика и чип-ключ `%%N` в отправленном
+ * тексте пользователя.
  *
  * Правила, которые здесь держатся:
  *  - React из таблицы модулей браузера (`require('react')`), второго React нет;
@@ -8,9 +9,11 @@
  *  - никаких DOM-вставок вне слотов; стили — элемент внутри дерева компонентов;
  *  - цвета только из токенов темы `--dsw-alias-*` (наследуются, включая тёмную тему);
  *  - текст интерфейса через клиентскую локаль, со словарём-страховкой;
- *  - панель читает только GET `/stepflow/state` (мутирующего пути нет);
- *  - клик по строке: пробуем открыть сессию через доступные клиентские сервисы;
- *    если открытия нет — canonical-mention копируется, панель честно это говорит.
+ *  - панель, карточка и чипы читают один GET `/stepflow/state` через общий кэш
+ *    (один опрос на сессию, а не по таймеру на каждый компонент);
+ *  - клик по строке/чипу: `ctx.uiWorkspace.openSession(sessionId)` — тот же путь,
+ *    что у панели расписаний, чатов и subagent-панелей; если сервиса нет —
+ *    canonical-mention копируется, интерфейс честно это говорит.
  */
 /* global window */
 window.__ModuleLoader__.load({
@@ -42,6 +45,8 @@ window.__ModuleLoader__.load({
         'panel.flags': 'flags',
         'card.openPlan': 'open plan',
         'card.refresh': 'refresh',
+        'key.nostep': 'no such step in this plan',
+        'key.nosession': 'the step has no session yet',
       },
       ru: {
         'panel.title': 'Конвейер stepflow',
@@ -66,6 +71,8 @@ window.__ModuleLoader__.load({
         'panel.flags': 'флаги',
         'card.openPlan': 'план',
         'card.refresh': 'обновить',
+        'key.nostep': 'в этом плане нет такого шага',
+        'key.nosession': 'у шага ещё нет сессии',
       },
     }
 
@@ -122,13 +129,21 @@ window.__ModuleLoader__.load({
 .stepflow-card__status { font-weight: 600; }
 .stepflow-card__detail { color: var(--dsw-alias-text-tertiary, currentColor); flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stepflow-card__link { background: none; border: none; padding: 0; color: var(--dsw-alias-accent, inherit); font: inherit; cursor: pointer; }
+.stepflow-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; padding: 0 4px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-subtle, currentColor); background: var(--dsw-alias-surface-raised, transparent); white-space: nowrap; }
+.stepflow-key--ok { color: var(--dsw-alias-success, inherit); }
+.stepflow-key--bad { color: var(--dsw-alias-danger, inherit); }
+.stepflow-key--warn { color: var(--dsw-alias-warning, inherit); }
+.stepflow-key--active { color: var(--dsw-alias-accent, inherit); }
+.stepflow-key--muted { color: var(--dsw-alias-text-secondary, currentColor); }
+.stepflow-key--link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.stepflow-key--link:focus-visible { outline: 2px solid var(--dsw-alias-accent, currentColor); outline-offset: 1px; }
 `
 
     /**
      * @param {string[]} required обязательные сервисы клиентского контекста
      */
     return {
-      inject: ['slots'],
+      inject: ['slots', 'uiConversation', 'uiWorkspace'],
       apply(ctx) {
         const locale = ctx.locale
         const lang = (() => {
@@ -179,23 +194,20 @@ window.__ModuleLoader__.load({
         }
         const mentionOf = (label, id) => `@[${label}](dsh-session:${base64url(JSON.stringify(String(id)))})`
 
-        /** Открыть сессию шага: feature-detection клиентских сервисов; откат — буфер обмена. */
+        /**
+         * Открыть сессию шага: `uiWorkspace.openSession` — штатный путь DSH
+         * (precedent: dsh-client-ui-schedule/index.ts:154, dsh-client-ui-subagent,
+         * liveshare). Отката три: кликабельный mention, буфер обмена, запись в панель.
+         */
         const openSession = async (id) => {
-          const attempts = [
-            () => ctx.sessions?.select?.(id),
-            () => ctx.sessions?.open?.(id),
-            () => ctx.sessionNavigation?.open?.(id),
-            () => ctx.uiSession?.select?.(id),
-            () => ctx.session?.select?.(id),
-          ]
-          for (const attempt of attempts) {
+          if (typeof id !== 'string' || id === '') return { opened: false, copied: false }
+          const open = ctx.uiWorkspace?.openSession ?? ctx.workspaceNavigation?.openSession
+          if (typeof open === 'function') {
             try {
-              const result = attempt()
-              if (result === undefined) continue
-              await result
+              await open.call(ctx.uiWorkspace ?? ctx.workspaceNavigation, id)
               ctx.layout?.openRightbar?.(false)
               return { opened: true }
-            } catch { /* следующий сервис */ }
+            } catch { /* сервис не открыл — пробу ниже */ }
           }
           try {
             await navigator.clipboard.writeText(mentionOf('шаг', id))
@@ -212,9 +224,160 @@ window.__ModuleLoader__.load({
           return await response.json()
         }
 
+        /**
+         * Общий кэш планов: один опрос на сессию планировщика, подписчики — панель,
+         * карточка хода и каждый чип `%%N`. Снимать подписку должен каждый подписчик;
+         * таймер живёт, пока есть хотя бы один подписчик.
+         */
+        const planStore = {
+          entries: new Map(),
+          subscribers: new Map(),
+          timer: null,
+          entry(sessionId) {
+            const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+            let entry = this.entries.get(key)
+            if (entry === undefined) {
+              entry = { data: null, error: null }
+              this.entries.set(key, entry)
+            }
+            return entry
+          },
+          notify(sessionId) {
+            const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+            const set = this.subscribers.get(key)
+            if (set === undefined) return
+            for (const fn of set) {
+              try {
+                fn()
+              } catch { /* подписчик не роняет остальных */ }
+            }
+          },
+          async refresh(sessionId) {
+            const entry = this.entry(sessionId)
+            try {
+              const payload = await loadState(sessionId)
+              if (payload !== entry.data) {
+                entry.data = payload
+                entry.error = null
+              }
+              else if (entry.error !== null) entry.error = null
+            } catch (error) {
+              entry.error = String(error?.message ?? error)
+              this.notify(sessionId)
+              return
+            }
+            this.notify(sessionId)
+          },
+          subscribe(sessionId, onStoreChange) {
+            const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+            let set = this.subscribers.get(key)
+            if (set === undefined) {
+              set = new Set()
+              this.subscribers.set(key, set)
+            }
+            set.add(onStoreChange)
+            void this.refresh(sessionId)
+            if (this.timer === null) {
+              this.timer = setInterval(() => {
+                if (typeof document !== 'undefined' && document.hidden === true) return
+                for (const subKey of [...this.subscribers.keys()]) void this.refresh(subKey === '' ? null : subKey)
+              }, 2500)
+            }
+            return () => {
+              set.delete(onStoreChange)
+              if (set.size > 0) return
+              this.subscribers.delete(key)
+              if (this.subscribers.size === 0 && this.timer !== null) {
+                clearInterval(this.timer)
+                this.timer = null
+              }
+            }
+          },
+          snapshot(sessionId) {
+            return this.entry(sessionId).data
+          },
+          error(sessionId) {
+            return this.entry(sessionId).error
+          },
+        }
+
+        const usePlan = (sessionId) => React.useSyncExternalStore(
+          React.useCallback((onStoreChange) => planStore.subscribe(sessionId, onStoreChange), [sessionId]),
+          React.useCallback(() => planStore.snapshot(sessionId), [sessionId]),
+        )
+
+        /**
+         * Правило UserText для ключей `%%N` в отправленном тексте пользователя:
+         * ближайший кандидат от `from` (контракт `UserTextRule`,
+         * dsh-client-ui-conversation/src/client/contract/user-text.ts:53).
+         * Regex создаётся на каждый запрос — общие `lastIndex` между запросами
+         * недопустимы. Ключ внутри ```-блока не подсвечиваем: там это код, а не ключ.
+         */
+        const stepKeyRule = {
+          id: 'stepflow',
+          order: -5,
+          match(text, from) {
+            const pattern = /%%(\d{1,3})(?!\d)/g
+            pattern.lastIndex = Number.isFinite(from) && from > 0 ? Math.floor(from) : 0
+            for (;;) {
+              const found = pattern.exec(text)
+              if (found === null) return undefined
+              const start = found.index
+              const end = start + found[0].length
+              const fences = (text.slice(0, start).match(/```/g) ?? []).length
+              if (fences % 2 === 1) continue
+              return { id: 'stepflow', start, end, data: { n: Number(found[1]), key: found[0] } }
+            }
+          },
+        }
+
         const Chip = ({ status }) => {
           const tone = STATUS_TONE[status] ?? 'muted'
           return React.createElement('span', { className: `stepflow-chip stepflow-chip--${tone}` }, statusLabel(status))
+        }
+
+        /**
+         * Чип-ключ `%%N`: подсветка по статусу шага и переход в сессию шага по ключу.
+         * Ключ — это `%%N`, сессия — `stepflow-<planId>-<n>` из состояния плана
+         * (для починки — `stepflow-<planId>-<n>-r<k>`, там же).
+         */
+        const StepKeyChip = ({ node, interactive, sessionId }) => {
+          const plan = usePlan(sessionId)
+          const n = Number(node?.data?.n)
+          const label = typeof node?.data?.key === 'string' && node.data.key !== '' ? node.data.key : `%%${n}`
+          const steps = plan?.steps ?? []
+          const step = steps.find((row) => row.n === n) ?? null
+          const tone = step === null ? 'muted' : (STATUS_TONE[step.status] ?? 'muted')
+          const target = step?.sessionId ?? null
+          const parts = []
+          if (step === null) parts.push(`${t('panel.step')} ${label} · ${t('key.nostep')}`)
+          else {
+            parts.push(`${t('panel.step')} ${n}/${steps.length}`)
+            if (typeof step.title === 'string' && step.title !== '') parts.push(step.title)
+            parts.push(statusLabel(step.status))
+            if (target === null) parts.push(t('key.nosession'))
+            else parts.push(`${t('panel.open')} · ${step.sessionId}`)
+          }
+          const clickable = interactive === true && target !== null
+          return React.createElement('span', {
+            className: `stepflow-key stepflow-key--${tone}${clickable ? ' stepflow-key--link' : ''}`,
+            title: parts.join(' · '),
+            role: clickable ? 'link' : undefined,
+            tabIndex: clickable ? 0 : undefined,
+            onClick: clickable
+              ? (event) => {
+                  event.preventDefault()
+                  void openSession(target)
+                }
+              : undefined,
+            onKeyDown: clickable
+              ? (event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  void openSession(target)
+                }
+              : undefined,
+          }, label)
         }
 
         const StepRow = ({ step, total, isCursor, onOpen }) => {
@@ -242,35 +405,15 @@ window.__ModuleLoader__.load({
         }
 
         const Panel = (props) => {
-          const [data, setData] = React.useState(null)
           const [note, setNote] = React.useState(null)
-          const [failed, setFailed] = React.useState(false)
           const sessionId = sessionIdFrom(props)
+          const data = usePlan(sessionId)
 
           React.useEffect(() => {
-            let disposed = false
-            const tick = async () => {
-              try {
-                const payload = await loadState(sessionId)
-                if (disposed) return
-                setData(payload)
-                setFailed(false)
-              } catch (error) {
-                if (disposed) return
-                setFailed(true)
-                setNote(String(error?.message ?? error))
-              }
-            }
-            void tick()
-            const timer = setInterval(() => {
-              if (typeof document !== 'undefined' && document.hidden === true) return
-              void tick()
-            }, 2500)
-            return () => {
-              disposed = true
-              clearInterval(timer)
-            }
-          }, [sessionId])
+            const error = planStore.error(sessionId)
+            if (error !== null) setNote(error)
+            else if (data !== null) setNote(null)
+          }, [data, sessionId])
 
           const plan = data?.plan ?? (Array.isArray(data?.recent) && data.recent.length > 0 ? data.recent[0] : null)
 
@@ -300,36 +443,12 @@ window.__ModuleLoader__.load({
                     isCursor: step.n === plan.cursor,
                     onOpen,
                   }))),
-            note === null ? null : React.createElement('div', { className: failed === true ? 'stepflow-panel__note' : 'stepflow-panel__hint' }, note))
+            note === null ? null : React.createElement('div', { className: data === null ? 'stepflow-panel__note' : 'stepflow-panel__hint' }, note))
         }
 
         const TurnCard = (props) => {
-          const [data, setData] = React.useState(null)
           const sessionId = sessionIdFrom(props)
-
-          React.useEffect(() => {
-            if (sessionId === null) return undefined
-            let disposed = false
-            const tick = async () => {
-              try {
-                const payload = await loadState(sessionId)
-                if (disposed) return
-                setData(payload)
-              } catch {
-                if (disposed) return
-                setData(null)
-              }
-            }
-            void tick()
-            const timer = setInterval(() => {
-              if (typeof document !== 'undefined' && document.hidden === true) return
-              void tick()
-            }, 4000)
-            return () => {
-              disposed = true
-              clearInterval(timer)
-            }
-          }, [sessionId])
+          const data = usePlan(sessionId)
 
           const plan = data?.plan ?? null
           // Карточка есть только у планировщика с планом; у шаг-сессий её нет.
@@ -379,13 +498,27 @@ window.__ModuleLoader__.load({
           order: 40,
         }, TurnCard)))
 
+        // Ключи `%%N` в отправленных сообщениях:matcher UserText + его keyed-рендерер
+        // (precedent: dsh-client-ui-secret-mask/src/client/index.ts:29-32,
+        // dsh-message-quotes/src/client/index.ts:34-52).
+        register(() => ctx.uiConversation.userText.register(stepKeyRule))
+        register(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+          name: 'conversation.user.text.node',
+          key: 'stepflow',
+          priority: 100,
+        }, StepKeyChip)))
+
         ctx.effect(() => () => {
+          if (planStore.timer !== null) {
+            clearInterval(planStore.timer)
+            planStore.timer = null
+          }
           for (const dispose of disposers.reverse()) {
             try {
               dispose()
             } catch { /* очистка не роняет выгрузку */ }
           }
-        }, 'stepflow client: панель и карточка')
+        }, 'stepflow client: панель, карточка и чипы %%N')
       },
     }
   },

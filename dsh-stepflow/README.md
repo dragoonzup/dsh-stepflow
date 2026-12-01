@@ -2,10 +2,11 @@
 
 Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.3.1** carries **M0–M5 code**. The seam chain is `create → activate →
+Package version **0.3.2** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
-see table below). M1–M5 are covered by 102 unit tests; the live GUI run is the remaining
+see table below). M1–M5 are covered by 109 unit tests; the live GUI run is the remaining
 verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
@@ -64,14 +65,16 @@ state survives plugin updates and host restarts; after a restart in-flight steps
 ## Tests
 
 ```
-node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs
+node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs tests/plans.test.mjs
 ```
 
-102 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+109 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
-`attachSession`, `SessionPromptRequest` shape), the plan registry is redirected to a temp
-file. `node --check client.js` parses the client bundle.
+`attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
+/`commitStep` (clean-tree gate, archive of a finished plan), the plan registry is redirected to
+a temp file. `node --check client.js` parses the client bundle; the client's `%%N` rule is
+extracted from `client.js` and run in Node by the state tests (forward-only queries, fence skip).
 
 ## Seams verified against the installed DSH source
 
@@ -86,6 +89,8 @@ file. `node --check client.js` parses the client bundle.
 | prompt request (requestId, mode, content) | `…/src/types.ts:324-332`; source `{kind:'user', rpcId}` — `index.ts:467-492` |
 | **`prompt(request, signal)` requires an `AbortSignal`**: `signal.throwIfAborted()` is the first statement, so a call without the signal throws `Cannot read properties of undefined (reading 'throwIfAborted')` | `…/src/index.ts:467-469`; cost us the live run — M0 stopped after `rename`, pipeline step 1 became `blocked` / `unreachable` with exactly that message |
 | durable `session/event` with `(session, event)` | `dsh-session/src/index.ts:79` |
+| `%%N` chips: UserText matcher + keyed node renderer `conversation.user.text.node` (session scope, JSON-only node data, `key` = rule id; taken keys `command|file|folder|quote|secret|session|skill|text`) | `dsh-client-ui-conversation/src/client/contract/user-text.ts:40-63`, `contract/slots.ts:185-227`; precedent `dsh-client-ui-secret-mask/src/client/index.ts:29-32`, `dsh-message-quotes/src/client/quote-rule.ts:12-29` |
+| client session navigation from a plugin: `ctx.uiWorkspace.openSession(sessionId)` | `dsh-client-ui-workspace/src/client/navigation.ts:45,293`; precedent `dsh-client-ui-schedule/src/client/index.ts:154-156`, `dsh-client-ui-subagent/src/client/index.ts:57`, `dsh-client-ui-chat/src/client/apply.ts:310` |
 | **`dsh-session:` mention payload is `base64url(JSON.stringify(id))`**, not `base64url(id)`: the decoder JSON-parses the payload, demands a string, and re-encodes to check the URI is canonical — a raw-id payload is rejected, and because the resolver runs on every direct user message at `agent/pre-step`, the step turn dies at once: `This turn failed — invalid session reference URI "dsh-session:c3RlcGZs…" — Unexpected token 's', "stepflow-2"… is not valid JSON`. The portable bundle cannot import the DSH package at runtime, so `sessionReferenceUri` mirrors that encoder (host `lib/state.js`, client `client.js`), and the state tests round-trip through a flat copy of the DSH decode rules | `dsh-session-reference/src/uri.ts:16-19, 26-41, 69-87`; hook `dsh-session-reference/src/index.ts:128-135, 147-172`; cost us the live run — every step after the first (the prologue carries the prev-step link) fell in under a second with `reportMissing` |
 | `turn/end` reasons (full map) | `dsh-session/src/types.ts:206-235` |
 | preset declaration rows, minimal composition shape | `@deepseek-ai/dsh-agent-preset/README.md`, `dsh-web-app/presets/minimal.patch.yml`, `dsh-doc/references/compositions.md` |
@@ -132,7 +137,11 @@ M3 (live):
 
 M4 (live, GUI):
 - [ ] right-sidebar tab "Stepflow pipeline" lists steps, statuses, cursor; clicking opens the session;
-- [ ] turn-tail card in the planner chat reflects the current step; hidden when no plan.
+- [ ] turn-tail card in the planner chat reflects the current step; hidden when no plan;
+- [ ] `%%N` keys in sent user messages render as status-coloured chips, the tooltip names the
+  step (number, title, status), and clicking a chip opens that key's step session;
+- [ ] panel, card and chips share one `/stepflow/state` poll per session (no per-component timer),
+  and the poll stops when the last subscriber unmounts.
 
 M5 (live):
 - [ ] after `dsh web` restart the plan resumes from the cursor; in-flight steps return to `ready`;

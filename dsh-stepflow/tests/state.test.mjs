@@ -211,6 +211,58 @@ test('client.js кодирует тот же каноничный URI, что и
   assert.equal(decodeSessionReferenceUri(uriOfMention(client)), 'stepflow-2026-11-30-a1b2-2')
 })
 
+/** Плоская копия правила client.js: тесты не тащат в Node браузерный бандл. */
+function buildStepKeyRule() {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const literal = /const stepKeyRule = \{[\s\S]*?\n {8}\}\n/.exec(source)?.[0]
+  assert.ok(literal, 'в client.js найдено правило stepKeyRule')
+  return new Function(`${literal}\nreturn stepKeyRule`)()
+}
+
+const KEYS_TEXT = 'Чиним app.js.\n%%1 Починить add: сумма. verify: node check.js 1\nключ %%3 появится позже, %ключ и %% не ключи\n%%1234 — не ключ'
+
+test('client.js: правило %%N даёт ближайший ключ от from и идёт только вперёд', () => {
+  const rule = buildStepKeyRule()
+  assert.equal(rule.id, 'stepflow', 'id правила = key рендерера')
+  const start = KEYS_TEXT.indexOf('%%1')
+  assert.deepEqual(rule.match(KEYS_TEXT, 0), { id: 'stepflow', start, end: start + 3, data: { n: 1, key: '%%1' } })
+  const next = rule.match(KEYS_TEXT, start + 3)
+  assert.equal(next.data.key, '%%3')
+  assert.equal(KEYS_TEXT.slice(next.start, next.end), '%%3', 'диапазон покрывает ровно ключ')
+  assert.ok(next.start >= start + 3, 'никаких кандидатов раньше from')
+  assert.equal(rule.match(KEYS_TEXT, next.end), undefined, '%%1234, %% и %ключ ключами не считаются')
+  assert.equal(rule.match('обычный текст без ключей', 0), undefined)
+  assert.equal(rule.match('```\n%%2 в код-блоке\n```', 0), undefined, 'внутри ```-блока ключ не подсвечиваем')
+})
+
+test('client.js: обход планировщика покрывает все ключи плана по одному разу', () => {
+  const rule = buildStepKeyRule()
+  const nodes = []
+  let from = 0
+  for (;;) {
+    const node = rule.match(KEYS_TEXT, from)
+    if (node === undefined) break
+    assert.ok(node.start >= from, 'каждый запрос даёт кандидата от from')
+    assert.ok(node.end > node.start, 'непустой диапазон')
+    nodes.push(node)
+    from = node.end
+    assert.ok(nodes.length < 10, 'правило не зацикливается')
+  }
+  assert.deepEqual(nodes.map((node) => node.data.key), ['%%1', '%%3'])
+  assert.deepEqual(nodes.map((node) => node.data.n), [1, 3])
+})
+
+test('client.js: чип %%N стоит на conversation.user.text.node и открывает сессию через uiWorkspace', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /inject: \[[^\]]*'uiConversation'[^\]]*\]/, 'клиент просит uiConversation')
+  assert.match(source, /inject: \[[^\]]*'uiWorkspace'[^\]]*\]/, 'клиент просит uiWorkspace для открытия сессий')
+  assert.match(source, /ctx\.uiConversation\.userText\.register\(stepKeyRule\)/, 'правило зарегистрировано в UserText')
+  assert.match(source, /name: 'conversation\.user\.text\.node',\s*key: 'stepflow'/, 'рендерер на ключ stepflow')
+  assert.match(source, /key: 'stepflow'/, 'ключ рендерера не пересекается с command|file|folder|quote|secret|session|skill|text')
+  assert.match(source, /ctx\.uiWorkspace\?\.openSession/, 'открытие сессии штатным сервисом клиента')
+  assert.match(source, /useSyncExternalStore/, 'панель, карточка и чипы делят один опрос состояния')
+})
+
 test('textSha: нормализация CRLF, стабильность, различие содержимого', () => {
   const a = textSha('строка одна\r\nстрока две')
   const b = textSha('строка одна\nстрока две')

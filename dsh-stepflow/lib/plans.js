@@ -46,7 +46,14 @@ function archiveFinishedPlan(workspace, state) {
   const file = statePathOf(workspace)
   if (!existsSync(file)) return null
   const archiveDir = join(planDirOf(workspace), 'archive')
-  const target = join(archiveDir, `state-${state.planId}.json`)
+  // Имя с планом; при повторном архиве того же плана — `-2`, `-3`: renameSync на
+  // Windows не перезаписывает, и молчаливый провал архива стоил бы state.json прошлого плана.
+  let target = join(archiveDir, `state-${state.planId}.json`)
+  let suffix = 2
+  while (existsSync(target) && suffix <= 50) {
+    target = join(archiveDir, `state-${state.planId}-${suffix}.json`)
+    suffix += 1
+  }
   try {
     mkdirSync(archiveDir, { recursive: true })
     // state.json уходит в архив; roadmap/tasks/сводки остаются как память плана.
@@ -105,12 +112,8 @@ export function createPlanService(io) {
         throw new PlanError('PLAN_MARKER_INVALID', `в тексте нет маркеров «${cfg.marker}N» — план не из чего строить (формат: ${cfg.marker}1 Название: тело шага)`)
       }
       const existing = loadState(workspace)
-      let archived = null
       if (existing !== null && isPlanActive(existing)) {
         throw new PlanError('PLAN_ALREADY_ACTIVE', `в воркспейсе уже активен план ${existing.planId} (курсор ${existing.cursor}, шаги открыты). Остановите plan_stop, снимите план и повторите объявление.`)
-      }
-      if (existing !== null) {
-        archived = archiveFinishedPlan(workspace, existing)
       }
 
       const parsed = parsePlan(text, {
@@ -130,6 +133,26 @@ export function createPlanService(io) {
         throw new PlanError('PLAN_DIRTY_TREE', `PLAN_DIRTY_TREE: в воркспейсе незакоммиченные изменения — план начинается с чистой истории (git status --porcelain), иначе нечем откатывать шаг. Закоммитьте или разрешите allowDirtyTree.`)
       }
 
+      // state.json завершённого плана уходит в архив только после всех проверок:
+      // архив двигает `.plan/` в git-дереве, и объявление, которое архивирует до
+      // проверки чистоты, само создаёт себе PLAN_DIRTY_TREE и оставляет воркспейс
+      // грязным — повторное объявление тонет в той же причине. Движок коммита
+      // шага (`git add -A`) подчищает дерево за собой.
+      let archived = null
+      let archiveNote = null
+      if (existing !== null) {
+        archived = archiveFinishedPlan(workspace, existing)
+        if (archived !== null) {
+          if (status.isRepo === true && cfg.vcsMode !== 'off') {
+            const commit = await deps.commitStep({ cwd: workspace, message: `plan: архив завершённого плана ${existing.planId}`, touchedFiles: [] })
+            archiveNote = commit?.sha
+              ? `завершённый план ${existing.planId} перенесён в архив и закоммичен (${commit.sha}): ${archived}`
+              : `завершённый план ${existing.planId} перенесён в архив (${archived}), но не закоммичен: ${commit?.skipped ?? 'git не ответил'} — дерево грязное, коммит за вами`
+          }
+          else archiveNote = `завершённый план ${existing.planId} перенесён в архив: ${archived}`
+        }
+      }
+
       const planId = newPlanId()
       const state = buildInitialState({ planId, objective: parsed.objective, steps: parsed.steps, workspace, plannerSessionId })
       if (ack === true || cfg.requirePlanAck === true) state.stopReason = 'awaiting_ack'
@@ -141,7 +164,7 @@ export function createPlanService(io) {
       registerPlan({ planId, workspace, plannerSessionId: plannerSessionId ?? null })
 
       const warnings = [...(parsed.warnings ?? [])]
-      if (archived !== null) warnings.push(`завершённый план ${existing.planId} перенесён в архив: ${archived}`)
+      if (archiveNote !== null) warnings.push(archiveNote)
       if (state.stopReason === 'awaiting_ack') {
         return { started: false, planId, text: receipt(state, warnings.join('\n')) }
       }
