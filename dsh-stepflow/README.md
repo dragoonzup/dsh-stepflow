@@ -54,7 +54,9 @@ strict numbering by default; `verify: <command>` may sit inline at the end of th
 - `blocked` (step stuck) and `aborted` (user interruption) → the pipeline halts; resuming with
   your instructions is your call, the plugin decides nothing;
 - 3 consecutive `failed` → `consecutive_failures` halt; ceilings: `maxTurnsPerStep`, `maxSteps`,
-  `tokenBudgetPlan`, verify and seam timeouts.
+  `tokenBudgetPlan`, verify timeout, and the seam pair: `seamTimeoutSeconds` is the **silence
+  window** of the step session (extended by every event it emits), `seamMaxSeconds` is the cap
+  for a session that keeps working. A step that runs for an hour is not a stall.
 
 State lives in the workspace: `.plan/state.json` (CAS revision), `ROADMAP.md`, `tasks/NN.md`,
 `summaries/NN.md`, `failures/NN.md`, `logs/NN.jsonl`, `reports/NN.json`. The plan registry is
@@ -65,10 +67,11 @@ state survives plugin updates and host restarts; after a restart in-flight steps
 ## Tests
 
 ```
-node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs tests/plans.test.mjs
+npm test                          # = node --test (discovery of tests/*.test.mjs)
+node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-109 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+114 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`

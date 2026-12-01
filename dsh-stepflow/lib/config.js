@@ -25,7 +25,10 @@ export const DEFAULT_CONFIG = {
   sessionSource: 'create',
   poolSize: 0,
   publishLinks: true,
+  // Окно ТИШИНЫ шаг-сессии: продлевается каждым её событием, а не стендовыми часами
+  // промпта; seamMaxSeconds — потолок на шаг для активно работающей сессии (§16).
   seamTimeoutSeconds: 600,
+  seamMaxSeconds: 7200,
   autoResumeAfterRestart: true,
   allowDirtyTree: false,
 }
@@ -80,6 +83,7 @@ export function resolveConfig(raw) {
   config.maxConsecutiveFailures = clampInt(input.maxConsecutiveFailures, 0, 20, DEFAULT_CONFIG.maxConsecutiveFailures)
   config.verifyTimeoutSeconds = clampInt(input.verifyTimeoutSeconds, 1, 7200, DEFAULT_CONFIG.verifyTimeoutSeconds)
   config.seamTimeoutSeconds = clampInt(input.seamTimeoutSeconds, 1, 7200, DEFAULT_CONFIG.seamTimeoutSeconds)
+  config.seamMaxSeconds = clampInt(input.seamMaxSeconds, 1, 86400, DEFAULT_CONFIG.seamMaxSeconds)
   config.tokenBudgetPlan = clampInt(input.tokenBudgetPlan, 0, Number.MAX_SAFE_INTEGER, DEFAULT_CONFIG.tokenBudgetPlan)
   config.maxReportChars = clampInt(input.maxReportChars, 1024, 1_000_000, DEFAULT_CONFIG.maxReportChars)
   config.poolSize = clampInt(input.poolSize, 0, 50, DEFAULT_CONFIG.poolSize)

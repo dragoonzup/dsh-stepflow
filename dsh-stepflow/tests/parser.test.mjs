@@ -1,6 +1,7 @@
 /**
  * Тесты парсера по таблице §2 и мобильному контракту §2.1.
- * Запуск: `node --test tests/` (из каталога пакета).
+ * Запуск: `npm test` / `node --test` (из каталога пакета); путь-каталог (`node --test tests/`)
+ * на Node ≥ 22 не работает — трактуйте путь как файл, а не как каталог.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'

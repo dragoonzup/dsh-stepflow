@@ -1,10 +1,13 @@
 {
   "name": "@local/dsh-stepflow",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "Stepflow pipeline: один планировщик ведёт план с маркерами %%N, каждый шаг исполняется в отдельной сессии DSH по очереди, приёмку решает код возврата verify, ссылки на шаг-сессии видны в чате и в панели правого сайдбара.",
   "type": "module",
   "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

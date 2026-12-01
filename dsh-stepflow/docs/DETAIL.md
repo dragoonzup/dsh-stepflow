@@ -92,7 +92,8 @@ step-session links appear in chat and in the right-sidebar panel.
 | `onVerifyFail` | `record_and_continue` | `stop` — вставать на первом красном |
 | `maxConsecutiveFailures` | `3` | потолок `failed` подря́д |
 | `verifyTimeoutSeconds` | `600` | таймаут команды приёмки |
-| `seamTimeoutSeconds` | `600` | таймаут ожидания `turn/end` |
+| `seamTimeoutSeconds` | `600` | окно **тишины** шаг-сессии: продлевается каждым её событием |
+| `seamMaxSeconds` | `7200` | потолок на шаг для активно работающей сессии (за него — `blocked` с причиной «сессия активна») |
 | `tokenBudgetPlan` | `0` | 0 = без лимита |
 | `maxReportChars` | `16384` | потолок отчёта `step_done` |
 | `vcsMode` | `require_clean` | чистое дерево на старте плана; `off` — без git |
@@ -126,13 +127,15 @@ step-session links appear in chat and in the right-sidebar panel.
   иначе отказ `PLAN_DIRTY_TREE` рождался из собственного движения архива и блокировал
   повторное объявление.
 - M0 (создание/переименование/отправка шаговой сессии, durable `turn/end`) проверен
-  живым прогоном; M1–M5 покрыты юнит-тестами (`node --test tests/`), живой прогон
+  живым прогоном; M1–M5 покрыты юнит-тестами (`node --test` — на Node 24 аргумент-каталог
+  `node --test tests/` не работает: путь трактуется как файл), живой прогон
   конвейера в GUI — следующий проверяемый шаг.
 
 ## Тесты
 
 ```
-node --test tests/parser.test.mjs tests/state.test.mjs tests/gate.test.mjs tests/contract.test.mjs tests/driver.test.mjs tests/seams.test.mjs tests/plans.test.mjs
+npm test                          # = node --test (сам открывает tests/*.test.mjs)
+node --test tests/seams.test.mjs  # один файл: путь-файл работает, путь-каталог — нет
 ```
 
 Тесты не требуют DSH: драйвер прогоняется на фейковых швах (создание сессий,

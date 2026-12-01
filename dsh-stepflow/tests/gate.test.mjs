@@ -60,6 +60,16 @@ test('blocked ⇒ остановка конвейера с blocked (шаг жд�
   assert.equal(d.halt, 'blocked')
 })
 
+test('blocked/aborted не теряют причину шва: она уходит в detail состояния', () => {
+  const stalled = decide({ reason: 'blocked', verifyCommand: null, verifyResult: null, outcomeDetail: 'шаг 1: сессия молчит 600 с без событий' })
+  assert.equal(stalled.status, 'blocked')
+  assert.match(stalled.detail, /сессия молчит 600 с/, 'причина шва видна в .plan/state.json, а не «шаг ждёт вас» без объяснений')
+  const aborted = decide({ reason: 'aborted', abortKind: 'user', verifyCommand: null, outcomeDetail: 'turn/end aborted: user' })
+  assert.match(aborted.detail, /turn\/end aborted: user/)
+  const bare = decide({ reason: 'blocked', verifyCommand: null })
+  assert.ok(!bare.detail.includes('Причина шва'), 'без причины шва заглушка остаётся чистой')
+})
+
 test('aborted ⇒ halted paused: ручная остановка = план paused, плагин ничего не решает', () => {
   const d = decide({ reason: 'aborted', abortKind: 'user', verifyCommand: 'npm test' })
   assert.equal(d.action, 'halt')

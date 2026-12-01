@@ -81,7 +81,7 @@ async function runStepTurn(deps, state, step, config, attempt) {
   deps.openWatch?.({ sessionId: session, planId: state.planId, n: step.n })
   const prompt = await deps.promptSession({ sessionId: session, text: prologue, requestId: `${state.planId}-${step.n}-t${attempt}` })
   // Контракт шва: исход `{reason, error?, abortKind?}`; допускаем и обёртку {outcome}.
-  const rawOutcome = await deps.waitForTurnEnd({ sessionId: session, timeoutSeconds: config.seamTimeoutSeconds, planId: state.planId, n: step.n })
+  const rawOutcome = await deps.waitForTurnEnd({ sessionId: session, timeoutSeconds: config.seamTimeoutSeconds, maxTotalSeconds: config.seamMaxSeconds, planId: state.planId, n: step.n })
   const outcome = rawOutcome?.outcome ?? rawOutcome
   return { sessionId: session, title, prompt, outcome }
 }
@@ -172,6 +172,7 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
         reason: turn.outcome?.reason ?? 'unknown',
         error: turn.outcome?.error ?? null,
         abortKind: turn.outcome?.abortKind ?? null,
+        outcomeDetail: turn.outcome?.detail ?? null,
         verifyCommand: step.verify,
         verifyResult,
         repairTries: step.repairTries ?? 0,
@@ -196,7 +197,7 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
         deps.clearStepReport?.(workspace, step.n)
         deps.openWatch?.({ sessionId: turn.sessionId, planId: state.planId, n: step.n })
         await deps.promptSession({ sessionId: turn.sessionId, text: repairText, requestId: `${state.planId}-${step.n}-repair` })
-        const repairRaw = await deps.waitForTurnEnd({ sessionId: turn.sessionId, timeoutSeconds: config.seamTimeoutSeconds, planId: state.planId, n: step.n })
+        const repairRaw = await deps.waitForTurnEnd({ sessionId: turn.sessionId, timeoutSeconds: config.seamTimeoutSeconds, maxTotalSeconds: config.seamMaxSeconds, planId: state.planId, n: step.n })
         const repairOutcome = repairRaw?.outcome ?? repairRaw
         const repairVerify = await runAcceptance(deps, state, step, config)
         const repairReport = deps.readStepReport(workspace, step.n)
@@ -204,6 +205,7 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
           reason: repairOutcome?.reason ?? 'unknown',
           error: repairOutcome?.error ?? null,
           abortKind: repairOutcome?.abortKind ?? null,
+          outcomeDetail: repairOutcome?.detail ?? null,
           verifyCommand: step.verify,
           verifyResult: repairVerify,
           repairTries: (step.repairTries ?? 0) + 1,

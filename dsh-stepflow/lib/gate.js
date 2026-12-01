@@ -41,7 +41,9 @@ export function verifyIsGreen(verifyCommand, verifyResult) {
  *   repairTriesMax: 1,
  *   turnsUsed: сколько туров израсходовано на шаг (включая текущий),
  *   maxTurnsPerStep: 2,
- *   reportMissing: bool
+ *   reportMissing: bool,
+ *   outcomeDetail: строка из `turn/end`/шовной причины — её нельзя терять: «blocked»
+ *   без пояснения в `.plan/state.json` означает «плаксу смотрим в логи», а не причину.
  * }
  * @returns {{ action: string, status: string|null, flags: string[], reason: string,
  *             detail: string, halt: string|null, sendRepair: boolean }}
@@ -58,12 +60,16 @@ export function decide(input) {
     turnsUsed = 1,
     maxTurnsPerStep = 2,
     reportMissing = false,
+    outcomeDetail = null,
   } = input
 
   const hasVerify = verifyCommand !== null && verifyCommand !== undefined && verifyCommand !== ''
   const green = verifyIsGreen(verifyCommand, verifyResult)
   const flags = []
   if (reportMissing) flags.push('reportMissing')
+  // Причина шва («молчит 600 с», «потолок исчерпан», «aborted: user») доходит до
+  // `.plan/state.json` в `detail`; без неё halt неотличим от заглушки.
+  const seamNote = typeof outcomeDetail === 'string' && outcomeDetail.trim() !== '' ? ` Причина шва: ${outcomeDetail.trim()}.` : ''
 
   const repairBudgetLeft = repairTries < repairTriesMax && turnsUsed < maxTurnsPerStep
 
@@ -113,9 +119,9 @@ export function decide(input) {
       return { action: 'failed', status: 'failed', flags, reason: 'max-tokens', detail: 'max-tokens, verify красный после починки ⇒ фиксация и продолжение.', halt: null, sendRepair: false }
     }
     case 'blocked':
-      return { action: 'halt', status: 'blocked', flags, reason: 'blocked', detail: 'шаг ждёт вас: конвейер встал.', halt: 'blocked', sendRepair: false }
+      return { action: 'halt', status: 'blocked', flags, reason: 'blocked', detail: `шаг ждёт вас: конвейер встал.${seamNote}`, halt: 'blocked', sendRepair: false }
     case 'aborted':
-      return { action: 'halt', status: 'aborted', flags, reason: 'aborted', detail: `шаг остановлен вручную (${String(abortKind ?? 'user')}) — план в paused, плагин ничего не создаёт и не решает.`, halt: 'paused', sendRepair: false }
+      return { action: 'halt', status: 'aborted', flags, reason: 'aborted', detail: `шаг остановлен вручную (${String(abortKind ?? 'user')}) — план в paused, плагин ничего не создаёт и не решает.${seamNote}`, halt: 'paused', sendRepair: false }
     case 'error': {
       const code = error?.code ?? 'UNKNOWN'
       const message = error?.message ?? ''
@@ -130,7 +136,7 @@ export function decide(input) {
       }
       return { action: 'failed', status: 'failed', flags: [...flags, 'turnUnstable'], reason: String(reason), detail: `turn/end ${String(reason)} без зелёного verify ⇒ фиксация; шаг починяем отдельно.`, halt: null, sendRepair: false }
     default:
-      return { action: 'failed', status: 'failed', flags, reason: String(reason ?? 'unknown'), detail: `неизвестная причина завершения ${String(reason)} ⇒ фиксация.`, halt: null, sendRepair: false }
+      return { action: 'failed', status: 'failed', flags, reason: String(reason ?? 'unknown'), detail: `неизвестная причина завершения ${String(reason)} ⇒ фиксация.${seamNote}`, halt: null, sendRepair: false }
   }
 }
 

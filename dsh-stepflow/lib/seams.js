@@ -12,7 +12,9 @@
  *  renameSession({sessionId,title})
  *  openWatch({sessionId,planId,n}) / closeWatch(sessionId)   — подписка ДО prompt
  *  promptSession({sessionId,text,requestId})
- *  waitForTurnEnd({sessionId,timeoutSeconds}) → {reason, error?, abortKind?, detail?}
+ *  waitForTurnEnd({sessionId,timeoutSeconds,maxTotalSeconds}) → {reason, error?, abortKind?, detail?}
+ *      — ждёт `turn/end`; `timeoutSeconds` = окно ТИШИНЫ (продлевается событиями сессии),
+ *        `maxTotalSeconds` = потолок на шаг; «шаг работает час» — не поломка.
  *  runVerify({command,cwd,timeoutSeconds}) → {exitCode,timedOut,output}
  *  commitStep({cwd,message}) / lastAcceptedCommit({cwd}) / workspaceStatus({cwd})
  *  announceToPlanner({workspace,text})
@@ -25,6 +27,9 @@ import { planDirOf, loadState, listPlans, appendStepLog } from './state.js'
 
 const MAX_VERIFY_OUTPUT_CHARS = 200_000
 const REPORT_DIR = 'reports'
+/** Значения по умолчанию, если драйвер не передал свой конфиг: окно тишины 10 мин, потолок шага 2 ч. */
+const SEAM_IDLE_FALLBACK_SECONDS = 600
+const SEAM_CAP_FALLBACK_SECONDS = 7200
 
 const NN = (n) => String(n).padStart(2, '0')
 
@@ -130,6 +135,48 @@ function reportPath(workspace, n) {
 }
 
 /**
+ * Гонка «`turn/end` против окна тишины». Окно — не стендовые часы шага, а молчание
+ * сессии: каждое событие (`assistant/message`, `tool/call`, `step/start`…) двигает
+ * `watcher.eventsSeen`, и окно перезаводится, пока шаг дышит. `turn/end` резолвит
+ * исход; окно, истёкшее без нового события, резолвит `undefined` (сигнал «тишина»).
+ *
+ * Потолок `capMs` проверяется внутри окна: активный шаг упирается в него не позже
+ * чем через окно тишины, а не ждёт, пока петля сама заметит. Резолвер снимаем
+ * списком — на `turn/end` их забирает эмит, и `settle` обязана не оставить хвостов.
+ */
+function raceQuiet(watcher, idleMs, capMs) {
+  return new Promise((resolve) => {
+    const entry = { resolve }
+    watcher.resolvers.push(entry)
+    let timer
+    let seen = watcher.eventsSeen
+    const settle = (value) => {
+      clearTimeout(timer)
+      const at = watcher.resolvers.indexOf(entry)
+      if (at >= 0) watcher.resolvers.splice(at, 1)
+      resolve(value)
+    }
+    const arm = () => {
+      timer = setTimeout(() => {
+        if (Date.now() - watcher.startedAt >= capMs) {
+          settle(undefined)
+          return
+        }
+        // Событие за окном = шаг дышит: окно перезаводим ОТ этой точки, снимая
+        // новый снимок счётчика (иначе одно раннее событие продлевало бы окно вечно).
+        if (watcher.eventsSeen > seen) {
+          seen = watcher.eventsSeen
+          arm()
+          return
+        }
+        settle(undefined)
+      }, idleMs)
+    }
+    arm()
+  })
+}
+
+/**
  * Собирает `deps` для драйвера.
  * @param {object} ctx контекст плагина (sessionController, workingDirectory)
  * @param {object} config разрешенная конфигурация строки ряда
@@ -218,15 +265,19 @@ export function makeDeps(ctx, config) {
     /** Подписка ДО prompt: быстрый `turn/end` не должен быть пропущен. */
     openWatch({ sessionId, planId, n }) {
       deps.closeWatch(sessionId)
-      const watcher = { events: [], turnEnd: null, resolvers: [], off: null, planId, n }
+      // `startedAt`/`eventsSeen` — часы шага и счётчик «дышит ли сессия»: окно тишины
+      // продлевается каждым событием, а не живёт по стендовым часам промпта.
+      const watcher = { events: [], turnEnd: null, resolvers: [], off: null, planId, n, startedAt: Date.now(), lastEventAt: Date.now(), eventsSeen: 0 }
       watcher.off = ctx.on('session/event', (session, event) => {
         if (session?.id !== sessionId) return
         watcher.events.push(event?.type)
+        watcher.eventsSeen += 1
+        watcher.lastEventAt = Date.now()
         deps.onStepEvent?.({ planId, n, sessionId, event })
         if (event?.type === 'turn/end') {
           const outcome = mapTurnEndReason(event.reason)
           watcher.turnEnd = outcome
-          for (const resolve of watcher.resolvers.splice(0)) resolve(outcome)
+          for (const entry of watcher.resolvers.splice(0)) entry.resolve(outcome)
         }
       })
       watchers.set(sessionId, watcher)
@@ -250,25 +301,44 @@ export function makeDeps(ctx, config) {
       return { requestId: id }
     },
 
-    async waitForTurnEnd({ sessionId, timeoutSeconds }) {
+    /**
+     * Ожидание `turn/end`. Раньше таймер считал стендовые часы промпта, и длинный
+     * шаг (`node check.js` на целом воркспейсе, рефакторинг, долгая сборка) умирал
+     * как `blocked` на ровно `seamTimeoutSeconds` — посреди живой работы: сессия
+     * писала события, watcher их видел, петля этого не замечала. Теперь считаются
+     * ТОЛЬКО часы тишины: пока сессия подаёт события, окно перезаводится; `blocked`
+     * — за реальное молчание (`idleMs`) или за потолок шага (`capMs`).
+     */
+    async waitForTurnEnd({ sessionId, timeoutSeconds, maxTotalSeconds }) {
       const watcher = watchers.get(sessionId)
       if (watcher === undefined) return { reason: 'blocked', detail: 'шаг не наблюдался: подписка не открыта' }
       if (watcher.turnEnd !== null) {
         deps.closeWatch(sessionId)
         return watcher.turnEnd
       }
-      const timeoutMs = Math.max(1, Math.trunc(timeoutSeconds ?? 600)) * 1000
-      let timer
-      const raced = await Promise.race([
-        new Promise((resolve) => watcher.resolvers.push(resolve)),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ reason: 'blocked', detail: `turn/end не дождились за ${Math.round(timeoutMs / 1000)} с (шаг ${watcher.n})` }), timeoutMs)
-        }),
-      ]).finally(() => {
-        clearTimeout(timer)
+      const idleMs = Math.max(1, Math.trunc(timeoutSeconds ?? SEAM_IDLE_FALLBACK_SECONDS)) * 1000
+      const capMs = Math.max(idleMs, Math.max(1, Math.trunc(maxTotalSeconds ?? SEAM_CAP_FALLBACK_SECONDS)) * 1000)
+      try {
+        for (;;) {
+          const outcome = await raceQuiet(watcher, idleMs, capMs)
+          if (outcome !== undefined) return outcome
+          const silentMs = Date.now() - watcher.lastEventAt
+          if (silentMs >= idleMs) {
+            return {
+              reason: 'blocked',
+              detail: `шаг ${watcher.n}: сессия молчит ${Math.round(silentMs / 1000)} с без событий (turn/end не дождились за ${Math.round((Date.now() - watcher.startedAt) / 1000)} с ожидания)`,
+            }
+          }
+          if (Date.now() - watcher.startedAt >= capMs) {
+            return {
+              reason: 'blocked',
+              detail: `шаг ${watcher.n}: потолок ${Math.round(capMs / 1000)} с на шаг исчерпан, turn/end не дождились; сессия активна (последнее событие ${Math.round(silentMs / 1000)} с назад) — длинный шаг лечится \`seamMaxSeconds\`, это не остановка работы`,
+            }
+          }
+        }
+      } finally {
         deps.closeWatch(sessionId)
-      })
-      return raced
+      }
     },
 
     async runVerify({ command, cwd, timeoutSeconds }) {

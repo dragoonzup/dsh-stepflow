@@ -232,3 +232,54 @@ test('closeWatch снимает слушателя: после закрытия 
   assert.equal(fake.handlerCount(), 0)
   assert.equal((await deps.waitForTurnEnd({ sessionId: 's-1', timeoutSeconds: 1 })).reason, 'blocked')
 })
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Ставим гонку: исход обещания или 'pending', если он ещё не наступил. */
+async function settled(promise, ms) {
+  const marker = Symbol('pending')
+  const value = await Promise.race([promise, sleep(ms).then(() => marker)])
+  return value === marker ? 'pending' : value
+}
+
+test('шов ждёт тишины, а не часов промпта: активный шаг переживает окно, молчаливый — нет', async () => {
+  const fake = fakeCtx()
+  const deps = makeDeps(fake.ctx, configOf())
+  deps.openWatch({ sessionId: 's-1', planId: 'p', n: 7 })
+  // Окно тишины 1 с: шаг, который каждые 40 мс подаёт событие, обязан жить.
+  const pending = deps.waitForTurnEnd({ sessionId: 's-1', timeoutSeconds: 1, maxTotalSeconds: 600 })
+  let beating = true
+  const heart = setInterval(() => {
+    if (beating !== true) return
+    fake.emit({ id: 's-1' }, { type: 'tool/call' })
+  }, 40)
+  try {
+    assert.equal(await settled(pending, 1500), 'pending', 'шаг с событиями не умирает на окне тишины (раньше умирал на wall-clock seamTimeoutSeconds)')
+    assert.equal(await settled(pending, 1500), 'pending', 'окно продлевается и вторым, и третьим витком работы')
+  } finally {
+    beating = false
+    clearInterval(heart)
+  }
+  // Молчание длиннее окна — честный `blocked` с причиной, а не «шаг ждёт вас» без объяснений.
+  const outcome = await settled(pending, 2500)
+  assert.equal(outcome.reason, 'blocked')
+  assert.match(String(outcome.detail), /молчит/, `в detail есть факт тишины: ${outcome.detail}`)
+  assert.equal(fake.handlerCount(), 0, 'подписка снята: утечки слушателя на шаг нет')
+})
+
+test('потолок seamMaxSeconds гасит активный шаг с внятной причиной, а не тихим blocked', async () => {
+  const fake = fakeCtx()
+  const deps = makeDeps(fake.ctx, configOf())
+  deps.openWatch({ sessionId: 's-9', planId: 'p', n: 9 })
+  const pending = deps.waitForTurnEnd({ sessionId: 's-9', timeoutSeconds: 1, maxTotalSeconds: 1 })
+  const heart = setInterval(() => fake.emit({ id: 's-9' }, { type: 'assistant/message' }), 30)
+  try {
+    const outcome = await settled(pending, 3000)
+    assert.notEqual(outcome, 'pending', 'потолок обязан сработать')
+    assert.equal(outcome.reason, 'blocked')
+    assert.match(String(outcome.detail), /потолок 1 с/, `в detail есть потолок: ${outcome.detail}`)
+    assert.match(String(outcome.detail), /сессия активна/, 'потолок отличается от остановки: сессия жива')
+  } finally {
+    clearInterval(heart)
+  }
+})
