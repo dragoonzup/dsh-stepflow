@@ -313,3 +313,38 @@ test('реестр планов: идемпотентная регистраци
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('pruneRegistry: запись архивированного плана-«призрака» выпадает, когда state.json принадлежит новому плану', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-registry-prune-'))
+  process.env.STEPFLOW_REGISTRY_FILE = join(dir, 'plans.json')
+  try {
+    const root = workspace()
+    const old = freshState(root)
+    saveStateFile(root, old)
+    writePlanFiles(old)
+    registerPlan({ planId: old.planId, workspace: root, plannerSessionId: 'planner-old' })
+    // План завершён и уехал в архив: файл по тому же пути занимает новый план
+    // (renameSync уносит старый state.json, новый пишется на то же место).
+    const fresh = buildInitialState({
+      planId: '2026-12-02-c19e',
+      objective: 'новый план того же воркспейса',
+      steps: [{ n: 1, title: 'Шаг', body: 'тело', verify: null }],
+      workspace: root,
+      plannerSessionId: 'planner-new',
+    })
+    fresh.revision = (loadState(root).revision ?? 0) + 1
+    saveStateFile(root, fresh)
+    writePlanFiles(fresh)
+    registerPlan({ planId: fresh.planId, workspace: root, plannerSessionId: 'planner-new' })
+
+    pruneRegistry()
+    const plans = listPlans()
+    assert.equal(plans.length, 1, 'призрачная запись старого плана вычищена')
+    assert.equal(plans[0].planId, '2026-12-02-c19e', 'новая запись цела')
+    assert.equal(findPlanBySession('planner-old'), null, 'старая сессия планировщика больше не резолвится в новый план')
+    assert.equal(findPlanBySession('planner-new').planId, '2026-12-02-c19e')
+  } finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

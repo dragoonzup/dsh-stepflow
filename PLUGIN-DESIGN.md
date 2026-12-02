@@ -8,7 +8,7 @@ All product decisions are fixed
 (§14.1), no open questions. Package `dsh-stepflow` 0.2.0 carries M0–M5: parser `%%N`, `.plan/`
 state with CAS revision plus a plan registry outside the package, the driver with `verify`
 acceptance and the §8 gate, the step prologue, `dsh-session:` links, the right-sidebar panel
-and turn-tail card, restart resilience. Unit layer: `node --test` — 114 tests, the driver
+and turn-tail card, restart resilience. Unit layer: `node --test` — 117 tests, the driver
 runs against fake seams. Nothing installed yet, profile unchanged — installing the bundle needs
 your explicit approval, then the live GUI run closes the §12 checklists. History:
 v0.1 → v0.2 — the single-line mobile contract (§2.1) and the marker `%%N` replacing `@@N`

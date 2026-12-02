@@ -411,16 +411,42 @@ test('возобновление после рестарта: зависшие �
   const workspace = root()
   try {
     planFixture(workspace, THREE)
-    // Имитируем крах хоста: шаг 1 был running, шаги 2-3 planned.
-    mutateState(workspace, (s) => ({ ...s, steps: s.steps.map((st) => (st.n === 1 ? { ...st, status: 'running', sessionId: 'stepflow-2026-11-30-drv1-1' } : st)) }))
+    // Имитируем крах хоста: шаг 1 был running, шаги 2-3 planned. `endedAt` — метка
+    // прошлого витка (шов blocked до рестарта): снятие залипшего статуса обязано её стирать.
+    mutateState(workspace, (s) => ({ ...s, steps: s.steps.map((st) => (st.n === 1 ? { ...st, status: 'running', endedAt: '2026-11-29T21:15:32.440Z', sessionId: 'stepflow-2026-11-30-drv1-1' } : st)) }))
     const marker = markStaleForResume(workspace)
     assert.equal(marker.resumed, 1)
     assert.equal(loadState(workspace).steps[0].status, 'ready')
+    assert.equal(loadState(workspace).steps[0].endedAt, null, 'старый endedAt снят вместе со статусом')
     const deps = fakeDeps()
     const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
     assert.equal(result.stopReason, null)
     assert.deepEqual(loadState(workspace).steps.map((s) => s.status), ['done', 'done', 'done'])
     assert.ok(deps.log.created.every((c) => c.sessionId.startsWith('stepflow-2026-11-30-drv1-')), 'возобновление не плодит чужие сессии')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('захват шага стирает старый endedAt: running не «заканчивается» раньше, чем начался', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    // Шаг после цикла blocked→resumePlan возвращается в ready с меткой endedAt прошлого
+    // витка; захват (running) обязан обнулить её, иначе в состоянии endedAt < startedAt.
+    mutateState(workspace, (s) => ({ ...s, steps: s.steps.map((st) => (st.n === 1 ? { ...st, status: 'ready', endedAt: '2026-11-29T21:15:32.440Z' } : st)) }))
+    const deps = fakeDeps()
+    const baseEnsure = deps.ensureSession
+    let atClaim = null
+    deps.ensureSession = async (arg) => {
+      if (atClaim === null) atClaim = loadState(workspace).steps.find((st) => st.n === 1)
+      return baseEnsure(arg)
+    }
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    assert.equal(atClaim.status, 'running', 'на момент создания сессии шаг уже running')
+    assert.equal(atClaim.endedAt, null, 'старый endedAt стёр при захвате')
+    assert.ok(atClaim.startedAt > '2026-11-29T21:15:32.440Z', 'startedAt свежее стёртой метки')
   } finally {
     rmSync(workspace, { recursive: true, force: true })
   }

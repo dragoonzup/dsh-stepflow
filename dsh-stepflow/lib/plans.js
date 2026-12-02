@@ -267,6 +267,11 @@ export function createPlanService(io) {
       for (const entry of listPlans()) {
         const state = loadState(entry.workspace)
         if (state === null) continue
+        // Запись-«призрак» архивированного плана: её statePath указывает на текущий
+        // state.json воркспейса, а там уже новый план. Без этого пропуска новый план
+        // обрабатывается по каждой такой записи — planId в списке возобновлённых
+        // дублируется, залипшие статусы снимаются повторно.
+        if (state.planId !== entry.planId) continue
         if (state.steps.every((step) => TERMINAL_STATUSES.has(step.status))) continue
         if (state.stopReason === 'awaiting_ack') continue
         const marker = markStaleForResume(entry.workspace)

@@ -150,7 +150,9 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
 
       const attempt = step.attempt ?? 0
       const startedAt = new Date().toISOString()
-      patchStep(workspace, step.n, { status: 'running', startedAt, sessionId: step.sessionId ?? stepSessionId(state.planId, step.n, attempt), reason: null, detail: null })
+      // `endedAt: null`: перезахват шага (resumed/retry) обязан стирать финальную метку
+      // прошлого витка, иначе в состоянии висит `endedAt` раньше нового `startedAt`.
+      patchStep(workspace, step.n, { status: 'running', startedAt, endedAt: null, sessionId: step.sessionId ?? stepSessionId(state.planId, step.n, attempt), reason: null, detail: null })
       // Реальный id созданной сессии записывает finishStep (turn.sessionId): create может вернуть другой id.
 
       let turn = null
@@ -419,7 +421,7 @@ export function markStaleForResume(workspace) {
     ...s,
     driverToken: null,
     steps: s.steps.map((st) => (st.status === 'running' || st.status === 'verifying' || st.status === 'repairing'
-      ? { ...st, status: 'ready', reason: 'resumed_after_restart', detail: 'шаг был в работе на момент рестарта хоста; продолжение с курса' }
+      ? { ...st, status: 'ready', endedAt: null, reason: 'resumed_after_restart', detail: 'шаг был в работе на момент рестарта хоста; продолжение с курса' }
       : st)),
   }))
   writePlanFiles(cleared)

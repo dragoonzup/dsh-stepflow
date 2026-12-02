@@ -2,13 +2,13 @@
 
 Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.3.3** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.4** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
 see table below). The watcher's timer is the step session's **silence window**, not the age
 of the prompt (a busy session is not a stopped one; cap `seamMaxSeconds`). M1–M5 are covered
-by 114 unit tests; the live GUI run is the remaining
+by 117 unit tests; the live GUI run is the remaining
 verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
@@ -64,7 +64,9 @@ State lives in the workspace: `.plan/state.json` (CAS revision), `ROADMAP.md`, `
 `summaries/NN.md`, `failures/NN.md`, `logs/NN.jsonl`, `reports/NN.json`. The plan registry is
 outside the package: `$DSH_HOME/stepflow/plans.json` (`STEPFLOW_REGISTRY_FILE` overrides), so
 state survives plugin updates and host restarts; after a restart in-flight steps return to
-`ready` and the pipeline continues from the cursor (`autoResumeAfterRestart`).
+`ready` and the pipeline continues from the cursor (`autoResumeAfterRestart`). The restart scan
+also prunes ghost records: an archived plan's entry whose `statePath` is now occupied by a
+newer plan (the path is workspace-wide) is dropped, so the new plan resumes once, not per ghost.
 
 ## Tests
 
@@ -73,7 +75,7 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-114 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+117 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`

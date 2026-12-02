@@ -238,3 +238,39 @@ test('слушатель: шаг-сессия плана молчит, сесс�
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('resumeAfterRestart: запись-«призрак» архивированного плана не возобновляет текущий план дважды', async () => {
+  const root = workspace()
+  process.env.STEPFLOW_REGISTRY_FILE = join(root, 'plans.json')
+  try {
+    const open = openPlan(root, '2026-12-02-ffff')
+    registerPlan({ planId: open.planId, workspace: root, plannerSessionId: 'planner-new' })
+    // Призрак завершённого плана: тот же воркспейс, planId в state.json отсутствует
+    // (файл состояния переписан новым планом). На живом прогоне это стоило того, что
+    // план всплывал в списке возобновлённых дважды, а залипшие статусы снимались повторно.
+    registerPlan({ planId: '2026-11-30-aaaa', workspace: root, plannerSessionId: 'planner-old' })
+
+    const announced = []
+    const service = createPlanService({
+      ctx: { workingDirectory: { get: () => root } },
+      getConfig: () => ({}),
+      log: () => {},
+      rememberHumanText: () => {},
+      recentHumanHashes: () => [],
+      deps: {
+        workspaceStatus: async () => ({ isRepo: false, clean: true, head: null }),
+        commitStep: async () => ({ sha: null }),
+        announceToPlanner: ({ text }) => { announced.push(text) },
+        ensureSession: async () => { throw new Error('fake seams: DSH нет') },
+      },
+    })
+    const resumed = await service.resumeAfterRestart()
+    assert.deepEqual(resumed, [open.planId], 'planId в списке возобновлённых ровно один раз')
+    assert.equal(announced.length, 1, 'анонс планировщику один раз, не за каждую запись реестра')
+  }
+  finally {
+    await flush()
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -400,10 +400,23 @@ export function findPlanBySession(sessionId) {
   return null
 }
 
-/** Чистит реестр от планов, чей файл состояния удалён (явное удаление воркспейса). */
+/**
+ * Чистит реестр от планов, чей файл состояния удалён (явное удаление воркспейса),
+ * и от записей, чей state.json принадлежит другому плану. Архив завершённого плана
+ * оставляет `statePath` указывать на текущий `state.json` воркспейса: в нём уже
+ * лежит новый план, запись-«призрак» проходит проверку существования и при
+ * возобновлении после рестарта обрабатывается «за» новый план — тот всплывает в
+ * списке возобновлённых дважды, а старая сессия планировщика резолвится в новый план.
+ */
 export function pruneRegistry() {
   const registry = readRegistry()
-  const kept = registry.plans.filter((plan) => existsSync(plan.statePath ?? statePathOf(plan.workspace)))
+  const kept = registry.plans.filter((plan) => {
+    const file = plan.statePath ?? statePathOf(plan.workspace)
+    if (!existsSync(file)) return false
+    const raw = readJsonSafe(file)
+    if (raw !== null && typeof raw.planId === 'string' && raw.planId !== plan.planId) return false
+    return true
+  })
   if (kept.length === registry.plans.length) return registry
   const next = { ...registry, plans: kept }
   writeFileAtomic(registryFile(), `${JSON.stringify(next, null, 2)}\n`)
