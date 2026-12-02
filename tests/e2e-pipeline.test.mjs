@@ -173,7 +173,8 @@ test('конвейер от сообщения человека до закры�
   assert.equal(announce.length, 1, `строка объявления плана напечатана ${announce.length} раз, ожидался 1: ${JSON.stringify(logged)}`)
   for (const line of logged) console.log(line)
 
-  calls.effects[0].fn()()
+  calls.effects.find((entry) => !entry.fromInject).dispose()
+  for (const entry of calls.effects.filter((item) => item.fromInject)) entry.dispose?.()
   // Плагин не оставляет взведённых таймеров в event loop хоста: резолверы окна
   // тишины дёргают `settle` (снимает таймер), трубы детей закрываются на close,
   // возобновляющий таймер снимает дизпозер effect.

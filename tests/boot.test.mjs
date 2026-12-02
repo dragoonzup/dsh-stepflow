@@ -22,7 +22,11 @@ import { makeCtx } from './helpers/mock-cordis.mjs'
 
 test('inject и имя: обязательные сервисы объявлены статически', () => {
   assert.equal(pluginName, 'stepflow')
-  assert.deepEqual(inject, ['sessionController', 'commands', 'workingDirectory', 'tools', 'webServer'])
+  // Статический inject - только сервисы, доступные хосту любого вида. `webServer`
+  // сюда вписывать нельзя: cordis держит fiber INACTIVE, пока не собраны все
+  // инжектируемые сервисы, и на headless/TUI/desktop плагин не активировался бы.
+  assert.deepEqual(inject, ['sessionController', 'commands', 'workingDirectory', 'tools'])
+  assert.ok(!inject.includes('webServer'), 'webServer вне статического inject: панель опциональна')
 })
 
 test('apply(ctx) на mock-Cordis: команды, инструменты, роут и слушатель регистрируются', async () => {
@@ -94,14 +98,51 @@ test('apply(ctx) на mock-Cordis: команды, инструменты, ро�
   assert.ok(calls.listeners.some((entry) => entry.topic === 'session/event'))
 
   // Владелец регистраций — один effect; его выгрузка снимает всё.
-  assert.equal(calls.effects.length, 1)
-  const disposer = calls.effects[0].fn()
+  const mainEffects = calls.effects.filter((entry) => !entry.fromInject)
+  assert.equal(mainEffects.length, 1, 'владелец базовых регистраций - один effect')
+  assert.equal(calls.injects.length, 1, 'роут запрашивает сервис отдельным ctx.inject')
+  assert.deepEqual(calls.injects[0].names, ['webServer'], 'роут ждёт именно webServer')
+  assert.equal(calls.injects[0].ran, true, 'в веб-профиле webServer есть - тело обязано исполниться')
+  const disposer = mainEffects[0].dispose
   assert.equal(typeof disposer, 'function', 'effect возвращает дизпозер')
   disposer()
+  // Cordis при выгрузке родителя снимает и дочерние fibers; мока это делает тест.
+  for (const entry of calls.effects.filter((item) => item.fromInject)) entry.dispose?.()
   assert.equal(calls.routeDisposed, 1, 'роут снят')
   assert.ok(calls.listenerOff >= calls.listeners.length, 'слушатели сняты')
   assert.ok(calls.commandDisposed >= calls.commands.length, 'команды сняты')
   assert.ok(calls.toolDisposed >= calls.tools.length, 'инструменты сняты')
+
+  delete process.env.STEPFLOW_REGISTRY_FILE
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('хост без webServer (headless/TUI/desktop): конвейер активен, роута нет, падения нет', () => {
+  // Дефект, закрытый этим тестом: `webServer` в статическом inject глушил активацию
+  // всего плагина на хосте без веб-сервера (cordis/lib/index.js: fiber INACTIVE, пока
+  // не собраны все инжектируемые сервисы). Теперь роут запрашивается отдельно.
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-nows-'))
+  const workspace = join(dir, 'ws')
+  mkdirSync(workspace, { recursive: true })
+  process.env.STEPFLOW_REGISTRY_FILE = join(dir, 'plans.json')
+  writeFileSync(process.env.STEPFLOW_REGISTRY_FILE, '[]', 'utf8')
+
+  const { ctx, calls } = makeCtx(workspace, { without: ['webServer'] })
+  apply(ctx, {})
+
+  assert.equal(calls.commands.length, 7, 'команды регистрируются и без веб-сервера')
+  assert.equal(calls.tools.length, 7, 'инструменты планировщика регистрируются и без веб-сервера')
+  assert.ok(calls.listeners.some((entry) => entry.topic === 'session/event'), 'слушатель durable-событий живёт')
+  assert.equal(calls.injects.length, 1, 'роут запрошен отдельным ctx.inject')
+  assert.deepEqual(calls.injects[0].missing, ['webServer'], 'недостающий сервис зафиксирован')
+  assert.equal(calls.injects[0].ran, false, 'без веб-сервера тело роута не исполняется')
+  assert.equal(calls.routes.length, 0, 'роута нет: вешать панель некуда')
+  assert.equal(calls.effects.filter((entry) => entry.fromInject).length, 0, 'дочерний fiber не заведён')
+
+  calls.effects.find((entry) => !entry.fromInject).dispose()
+  assert.ok(calls.commandDisposed >= calls.commands.length, 'команды сняты')
+  assert.ok(calls.toolDisposed >= calls.tools.length, 'инструменты сняты')
+  assert.equal(calls.routeDisposed, 0, 'снимать нечего: роут не регистрировался')
 
   delete process.env.STEPFLOW_REGISTRY_FILE
   rmSync(dir, { recursive: true, force: true })
@@ -139,8 +180,8 @@ test('дымоход установки: tools и команды отвечаю�
   assert.equal(retryResult.kind, 'error')
   assert.match(retryResult.text, /номер шага/)
 
-  const disposer = calls.effects[0].fn()
-  disposer()
+  calls.effects.find((entry) => !entry.fromInject).dispose()
+  for (const entry of calls.effects.filter((item) => item.fromInject)) entry.dispose?.()
   delete process.env.STEPFLOW_REGISTRY_FILE
   rmSync(dir, { recursive: true, force: true })
 })

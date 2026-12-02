@@ -24,6 +24,7 @@ export function makeCtx(workspace, options = {}) {
     routeDisposed: 0,
     toolDisposed: 0,
     commandDisposed: 0,
+    injects: [],
   }
   const ctx = {
     on(topic, handler) {
@@ -33,7 +34,9 @@ export function makeCtx(workspace, options = {}) {
       }
     },
     effect(fn, label) {
-      calls.effects.push({ fn, label })
+      // Cordis: effect is invoked at registration time, its disposer is kept.
+      const dispose = fn()
+      calls.effects.push({ fn, label, dispose: typeof dispose === 'function' ? dispose : null })
     },
     get(name) {
       if (name === 'workspaceRegistry' && options.workspaceRegistry) return options.workspaceRegistry
@@ -87,6 +90,32 @@ export function makeCtx(workspace, options = {}) {
         }
       },
     },
+    /**
+     * Повторяет семантику `ctx.inject(names, callback)` из Cordis: тело исполняется только когда все
+     * запрошенные сервисы есть; без них fiber остаётся INACTIVE, и тест видит
+     * `ran: false` - ровно то, что делает хост без веб-сервера (headless/TUI/desktop).
+     */
+    inject(names, callback) {
+      const record = { names: [...names], ran: false, missing: [] }
+      calls.injects.push(record)
+      const missing = names.filter((name) => ctx[name] === undefined)
+      if (missing.length > 0) {
+        record.missing = missing
+        return () => {}
+      }
+      const child = { get: (name) => ctx.get(name) }
+      for (const name of names) child[name] = ctx[name]
+      child.effect = (fn, label) => {
+        const dispose = fn()
+        calls.effects.push({ fn, label, fromInject: true, dispose: typeof dispose === 'function' ? dispose : null })
+      }
+      record.ran = true
+      callback(child)
+      return () => {}
+    },
+  }
+  if (Array.isArray(options.without)) {
+    for (const name of options.without) delete ctx[name]
   }
   return { ctx, calls }
 }

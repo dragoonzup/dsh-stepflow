@@ -129,7 +129,14 @@ Bundle rows:
 Injection is optional per the rule "put optional services in `inject` so the plugin stays
 inactive in profiles without them": `sessionController`, `sessions`, `sessionPersistence`,
 `agentPresets`, `storage`, `tools`, `systemPrompt`, `commands`, `workingDirectory`; for UI,
-`slots`, `uiConversation`.
+: `slots`, `uiConversation`.
+
+Measured refinement (0.3.16, cordis `lib/index.js`): a static `inject` entry keeps the plugin fiber
+INACTIVE until every injected service is active (`_refresh` -> `_setEpoch`). That is the right
+behaviour for a service some profiles merely lack, and fatal for one a whole host kind never
+provides: declaring `webServer` statically meant no activation at all on headless/TUI/desktop - no
+tools, no listener, no pipeline. A service that is absent by host kind is requested by a separate
+`ctx.inject([name], callback)` sub-fiber instead.
 
 One step, in order:
 

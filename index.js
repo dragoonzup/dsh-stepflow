@@ -29,9 +29,14 @@ import { newPlanId, pruneRegistry, textSha } from './lib/state.js'
 
 export const name = 'stepflow'
 
-// Обязательные сервисы в статическом inject: без них плагин неактивен, а не падает
-// (practices.md). `webServer` нужен панели, `tools` — инструментам планировщика.
-export const inject = ['sessionController', 'commands', 'workingDirectory', 'tools', 'webServer']
+// Статический inject - только те сервисы, которые есть у хоста любого вида
+// (headless, TUI, desktop, web). Cordis держит fiber в INACTIVE, пока все
+// инжектируемые сервисы не активны (cordis/lib/index.js: _refresh -> _setEpoch),
+// поэтому требование `webServer` здесь глушило весь плагин целиком на хосте без
+// веб-сервера: ни инструментов, ни слушателя, ни конвейера. Панельный роут
+// регистрируется отдельно, через ctx.inject(['webServer'], ...) - там, где
+// веб-сервер есть, он заведётся; где его нет, конвейер работает без панели.
+export const inject = ['sessionController', 'commands', 'workingDirectory', 'tools']
 
 const DEFAULT_PRESET = 'step-worker'
 const DEFAULT_SEAM_TIMEOUT_S = 600
@@ -325,7 +330,16 @@ export function apply(ctx, rawConfig = {}) {
     }))
 
   disposers.push(registerStepflowTools(ctx, service, deps, () => config))
-  disposers.push(registerStepflowRoute(ctx, service))
+  // Роут состояния для панели. `webServer` намеренно вне статического inject:
+  // на хосте без веб-сервера (headless/TUI/desktop) этот fiber остаётся INACTIVE и
+  // тело не исполняется - конвейер при этом активен, панель просто некуда вешать.
+  ctx.inject(['webServer'], (webCtx) => {
+    webCtx.effect(() => {
+      const disposeRoute = registerStepflowRoute(webCtx, service)
+      return () => disposeRoute()
+    }, 'stepflow: маршрут /stepflow/state')
+  })
+
 
   // Durable-события: прямое сообщение человека с маркерами = план (не поллинг).
   disposers.push(ctx.on('session/event', (session, event) => {

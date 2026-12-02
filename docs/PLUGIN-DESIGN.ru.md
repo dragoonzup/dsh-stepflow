@@ -144,6 +144,13 @@ inactive in profiles without them»): `sessionController`, `sessions`, `sessionP
 `agentPresets`, `storage`, `tools`, `systemPrompt`, `commands`, `workingDirectory`;
 для UI — `slots`, `uiConversation`.
 
+Уточнение по замеру исходника cordis (0.3.16, `lib/index.js`): запись в статическом `inject` держит
+fiber плагина в INACTIVE, пока не активны все инжектируемые сервисы (`_refresh` -> `_setEpoch`). Для
+сервиса, которого просто нет в части профилей, это и есть нужное поведение; для сервиса, которого не
+бывает у целого вида хоста, оно губительно: объявленный статически `webServer` означал отсутствие
+активации на headless/TUI/desktop целиком - ни инструментов, ни слушателя, ни конвейера. Сервис,
+отсутствующий по типу хоста, запрашивается отдельным дочерним `ctx.inject([name], callback)`.
+
 Последовательность одного шага:
 
 1. `agent/pre-step` слушатель видит входящие сообщения; если первое прямое сообщение
