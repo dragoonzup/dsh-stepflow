@@ -1,0 +1,191 @@
+/**
+ * Бут-тест хост-половины: плагин поднимается на mock-Cordis без DSH.
+ *
+ * Это закрывает дыру, которую не закрывают юнит-тесты модулей: 134 проверки
+ * разбирали парсер, состояние, швы, контракты — но никто не доказывал, что
+ * целый `apply(ctx)` исполняется от начала до конца, что команды, инструменты,
+ * HTTP-роут и слушатель durable-событий действительно регистрируются, и что
+ * выгрузка (effect-дизпозер) снимает всё зарегистрированное. Для установщика
+ * «скачал с гита → поставил → работает» это и есть проверка «поставил»:
+ * профиль-установка не даёт плагину официальных пакетов в рантайме, значит
+ * любая ссылка на `@deepseek-ai/*` ломает установку у всех — за это тоже
+ * стоит тест.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { apply, inject, name as pluginName } from '../index.js'
+
+/** Минимальный mock контекста Cordis: ровно те сервисы, что перечислены в inject. */
+function makeCtx(workspace) {
+  const calls = {
+    commands: [],
+    tools: [],
+    routes: [],
+    listeners: [],
+    effects: [],
+    listenerOff: 0,
+    routeDisposed: 0,
+    toolDisposed: 0,
+    commandDisposed: 0,
+  }
+  const ctx = {
+    on(topic, handler) {
+      calls.listeners.push({ topic, handler })
+      return () => {
+        calls.listenerOff += 1
+      }
+    },
+    effect(fn, label) {
+      calls.effects.push({ fn, label })
+    },
+    get() {
+      return undefined
+    },
+    workingDirectory: {
+      get: (session) => (session?.id === 'planner-1' ? workspace : workspace),
+    },
+    sessionController: {
+      async create(spec) {
+        return { sessionId: spec.sessionId }
+      },
+      async resolveAgent() {
+        return { agent: { id: 'preset-step-worker' } }
+      },
+      async rename() {
+        return {}
+      },
+      async prompt() {
+        return {}
+      },
+    },
+    commands: {
+      register(definition) {
+        calls.commands.push(definition)
+        return () => {
+          calls.commandDisposed += 1
+        }
+      },
+    },
+    tools: {
+      register(definition) {
+        calls.tools.push(definition)
+        return () => {
+          calls.toolDisposed += 1
+        }
+      },
+    },
+    webServer: {
+      register(definition) {
+        calls.routes.push(definition)
+        return () => {
+          calls.routeDisposed += 1
+        }
+      },
+    },
+  }
+  return { ctx, calls }
+}
+
+test('inject и имя: обязательные сервисы объявлены статически', () => {
+  assert.equal(pluginName, 'stepflow')
+  assert.deepEqual(inject, ['sessionController', 'commands', 'workingDirectory', 'tools', 'webServer'])
+})
+
+test('apply(ctx) на mock-Cordis: команды, инструменты, роут и слушатель регистрируются', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-boot-'))
+  const workspace = join(dir, 'ws')
+  mkdirSync(workspace, { recursive: true })
+  process.env.STEPFLOW_REGISTRY_FILE = join(dir, 'plans.json')
+  writeFileSync(process.env.STEPFLOW_REGISTRY_FILE, '[]', 'utf8')
+
+  const { ctx, calls } = makeCtx(workspace)
+  apply(ctx, {})
+
+  // Команды: семь, у каждой description/definitionId/handler.
+  const commandNames = calls.commands.map((def) => def.name)
+  for (const expected of [
+    'stepflow-m0',
+    'stepflow-plan',
+    'stepflow-status',
+    'stepflow-stop',
+    'stepflow-resume',
+    'stepflow-retry',
+    'stepflow-pool',
+  ]) {
+    assert.ok(commandNames.includes(expected), `команда ${expected} зарегистрирована`)
+  }
+  for (const def of calls.commands) {
+    assert.match(def.definitionId, /^@local\/dsh-stepflow\/[\w-]+$/)
+    assert.ok(def.description.length > 10, `${def.name}: описание не пустое`)
+    assert.equal(typeof def.handler, 'function', `${def.name}: handler — функция`)
+  }
+
+  // Инструменты: семь, у каждого description/execute/схема вывода.
+  const toolNames = calls.tools.map((def) => def.name)
+  for (const expected of [
+    'plan_declare',
+    'plan_status',
+    'plan_stop',
+    'plan_resume',
+    'plan_retry',
+    'plan_pool',
+    'step_done',
+  ]) {
+    assert.ok(toolNames.includes(expected), `инструмент ${expected} зарегистрирован`)
+  }
+  for (const def of calls.tools) {
+    assert.ok(def.description.length > 10, `${def.name}: описание не пустое`)
+    assert.equal(typeof def.execute, 'function', `${def.name}: execute — функция`)
+    assert.equal(def.output?.schema?.type, 'object', `${def.name}: схема вывода object`)
+    if (def.parameters !== undefined) {
+      assert.equal(typeof def.parameters, 'object', `${def.name}: parameters — карта полей`)
+    }
+  }
+
+  // Роут состояния: один exact-роут, отвечает JSON с ok/plugin/plan/recent.
+  assert.equal(calls.routes.length, 1)
+  const route = calls.routes[0]
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.path, '/stepflow/state')
+  const response = await route.resource(new Request('http://x/stepflow/state?session=stepflow-2026-01-01-aaaa-1'))
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /application\/json/)
+  const payload = await response.json()
+  assert.equal(payload.ok, true)
+  assert.equal(payload.plugin, 'stepflow')
+  assert.ok(Array.isArray(payload.recent))
+  assert.equal(typeof payload.serverTime, 'string')
+
+  // Слушатель durable-событий зарегистрирован (прямое сообщение человека = план).
+  assert.ok(calls.listeners.some((entry) => entry.topic === 'session/event'))
+
+  // Владелец регистраций — один effect; его выгрузка снимает всё.
+  assert.equal(calls.effects.length, 1)
+  const disposer = calls.effects[0].fn()
+  assert.equal(typeof disposer, 'function', 'effect возвращает дизпозер')
+  disposer()
+  assert.equal(calls.routeDisposed, 1, 'роут снят')
+  assert.ok(calls.listenerOff >= calls.listeners.length, 'слушатели сняты')
+  assert.ok(calls.commandDisposed >= calls.commands.length, 'команды сняты')
+  assert.ok(calls.toolDisposed >= calls.tools.length, 'инструменты сняты')
+
+  delete process.env.STEPFLOW_REGISTRY_FILE
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('портативность: в рантайме нет ни одного импорта официальных пакетов', () => {
+  const root = new URL('../', import.meta.url)
+  const files = ['index.js', 'client.js', ...readdirSync(new URL('lib/', root)).filter((f) => f.endsWith('.js')).map((f) => `lib/${f}`)]
+  assert.ok(files.includes('lib/tools.js') && files.includes('lib/http.js'), 'список охватывает инструменты и роут')
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), 'utf8')
+    const patterns = [/from\s+['"]@deepseek-ai\//g, /require\(\s*['"]@deepseek-ai\//g, /import\(\s*['"]@deepseek-ai\//g]
+    for (const pattern of patterns) {
+      const hits = text.match(pattern) ?? []
+      assert.equal(hits.length, 0, `${file}: нет ссылок ${pattern.source.replace(/\\/g, '')} в рантайме`)
+    }
+  }
+})

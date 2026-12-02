@@ -601,3 +601,31 @@ changes-review, scheduleTask, files, text, terminal`. Попросить kind �
 `npm pack` — 24 файла (LICENSE, icon.svg, cordis.patch.yml, locale, lib, docs), рантайм-зависимостей
 нет, установка не требует `npm install`.
 
+## 0.3.11: хост-половина поднимается без DSH — бут-тест на mock-Cordis (02.12)
+
+Юнит-тесты разбирали модули поштучно; что целый `apply(ctx)` доходит до конца и действительно
+регистрации хватает — не проверял никто. Добавлен `tests/boot.test.mjs`: mock-контекст Cordis
+(`on/effect/get/workingDirectory/sessionController/commands/tools/webServer`) и вызов
+`apply(ctx, {})`.
+
+Что он утверждает и что показал прогон:
+
+- семь команд (`stepflow-m0, -plan, -status, -stop, -resume, -retry, -pool`) с
+  `definitionId` вида `@local/dsh-stepflow/*`, непустым описанием и функцией-обработчиком;
+- семь инструментов модели (`plan_declare, plan_status, plan_stop, plan_resume, plan_retry,
+  plan_pool, step_done`) с `execute`, описанием и схемой вывода;
+- ровно один exact-роут `GET /stepflow/state`; ответ проверен вызовом: `200`,
+  `content-type: application/json`, тело `{ok: true, plugin: "stepflow", plan, recent[],
+  serverTime}`;
+- слушатель `session/event` зарегистрирован (прямое сообщение человека с маркерами = план);
+- регистрации принадлежат **одному** `ctx.effect`, его дизпозер снимает роут, слушателей, команды
+  и инструменты (согласованная очистка на выгрузку);
+- скан по всем поставляемым JS-файлам: ноль ссылок на `@deepseek-ai/` в `from`/`require`/
+  динамическом `import()` — инвариант, на котором стоит установка в профиль без официальных
+  пакетов.
+
+Бут-тест прошёл **с первого запуска**: скрытого дефекта подъёма (чтение сервиса до inject, падение
+на регистрации) не нашлось. Тестов **137**, зелёные; счётчики в README/DETAIL/locale переведены на
+137 (в LIVE-RUN исторические строки про 134 оставлены как записи прогонов). Анонимный клон тега
+`v0.3.10` — тоже 134/134 на LF-дереве. Прогон конвейера в живом GUI по-прежнему за рестартом хоста.
+

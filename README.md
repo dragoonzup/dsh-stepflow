@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.10** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.11** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -28,11 +28,14 @@ Verification state, honestly:
   returning 404 behind a prefix-stripping proxy (0.3.8, measured: prefixed = 200, origin root
   = 404) — the panel/card/chips read the route relative to the page URL now, with the base
   chosen by probing and cached after the first success;
-- **unit-tested only** (134 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+- **unit-tested only** (137 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
   (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
-  tests against a stubbed `fetch`);
+  tests against a stubbed `fetch`), and **the whole host half booted end to end on a mock Cordis**
+  (`apply(ctx)` registers 7 commands, 7 tools, the `GET /stepflow/state` route and the durable
+  listener; the one `ctx.effect` disposer releases all of them; a scan asserts no shipped file
+  references `@deepseek-ai/*` at runtime — the invariant a profile install rests on);
 - **verified by eye in the deployed GUI** (0.3.9, screenshot
   [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png)): the `%%N` chips
   render inside the sent human message (keys `%%1…%%3` of a declared plan, `stepflow-key--muted`),
@@ -126,7 +129,10 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-134 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+137 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
+the HTTP route, the durable listener, and the unload disposer (`tests/boot.test.mjs`) — so the
+installer's "registered the clone, does it come up" is checked without starting DSH; the driver
+runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
@@ -183,7 +189,7 @@ step, no network access beyond the clone.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 134 tests, green; optional, ~10 s, writes nothing outside %TEMP%
+npm test           # 137 tests, green; optional, ~10 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):
