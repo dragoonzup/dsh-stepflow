@@ -449,3 +449,29 @@ ESM-кэш несёт прежнюю генерацию модулей, файл
 пакета делает это особенно заметным (старая ссылка вела в `…\NewSessionPlug\dsh-stepflow`).
 Полный прогон конвейера на 0.3.7 — после рестарта.
 
+
+## Публикация 02.12 (0.3.7)
+
+- репозиторий: https://github.com/dragoonzup/dsh-stepflow — публичный, создан через
+  подключённый GitHub-аккаунт `dragoonzup`;
+- история: 24 коммита, ветка `master`, два коммита этой работы (`67ef46f move: пакет в корень`,
+  `e452c73 0.3.7: финальная проверка…`), метка `v0.3.7`;
+- **история несёт автора `AndrewTek <tekunov.andrei@gmail.com>`** — в публичном репозитории это
+  видно снаружи. Историю под публикацию никто не переписывал: решение (squash / `git filter-repo`
+  / смена author) за владельцем;
+- проверка «кто угодно может скачать и запустить»: анонимный клон
+  `git -c credential.helper= clone https://github.com/dragoonzup/dsh-stepflow.git` (без учётных
+  данных) → рабочее дерево **LF** (`.gitattributes` перекрывает `core.autocrlf=true`),
+  `npm test` = **131/131 green** на Node v24.12.0, `npm pack --dry-run` = 23 файла
+  (`index.js`, `client.js`, `lib/`, `locale/`, `docs/`, `README.md`, `LICENSE`, `icon.svg`,
+  `cordis.patch.yml`, `package.json`), тесты в тарболл не попадают; рантайм-зависимостей нет,
+  `npm install` для установки не нужен;
+- установка из этого же пути проверена на живом профиле: `plugin_manager` → `remove_bundle` +
+  `install_bundle` (`link:C:\Users\ss\DSHplagins\NewSessionPlug`) → `application: applied`,
+  версия `0.3.7`, строки `stepflow` и `preset-step-worker` на месте; профильные файлы забэкаплены
+  как `cordis.patch.yml.bak-stepflow-repoint` / `package.json.bak-stepflow-repoint`;
+- тесты на этой машине: рабочий дерево с CRLF (локальный checkout) и LF-клон с GitHub — оба
+  131/131, регулярки парити-тестов терпят `\r\n`;
+- рестарт `dsh web` обязателен, чтобы правки 0.3.7 попали в живой процесс (ESM-кэш несёт
+  прежнюю генерацию модулей). Полный прогон конвейера на 0.3.7 — после рестарта.
+
