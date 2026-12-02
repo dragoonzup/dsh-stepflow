@@ -354,6 +354,14 @@ and live slot registrations; logs and process lists prove nothing.
 subdirectory. Publishing to GitHub through the connected account is a separate explicit
 permission of yours (repository creation and the first push); until then everything stays local.
 
+**Layout changed 02.12.2026 (0.3.7), public repository:** the package moved to the repository
+root (`dsh-stepflow/` → root) so that `git clone` yields an installable bundle directory with
+nothing to configure, and `PLUGIN-DESIGN.ru.md` / `PLUGIN-DESIGN.md` moved to `docs/` (the plugin
+manager reads `docs/DETAIL.md`, so design documents live beside it). DSH records the bundle by
+its install path: after moving a checkout, the recorded link goes stale
+(`cannot resolve profile bundle`), and installation must be re-pointed
+(`dsh plugin --profile web add link:<path>`, or `remove_bundle` + `install_bundle`).
+
 ## 12. Milestones
 
 | Milestone | Scope | Acceptance |

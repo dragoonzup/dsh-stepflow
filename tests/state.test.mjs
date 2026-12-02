@@ -33,9 +33,26 @@ import {
   statePathOf,
 } from '../lib/state.js'
 
+const scratchDirs = []
 function workspace() {
-  return mkdtempSync(join(tmpdir(), 'stepflow-state-'))
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-state-'))
+  scratchDirs.push(dir)
+  return dir
 }
+
+// Уборка за собой: без неё каждый прогон оставлял в %TEMP% по каталогу на тест
+// (307 каталогов `stepflow-state-*` на машине за три недели — «npm test» протекал
+// в temp навсегда). Временные файлы удаляются при выходе процесса, даже если тест
+// упал в середине.
+process.on('exit', () => {
+  for (const dir of scratchDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // temp чистит ОС — уборка не обязана удаваться
+    }
+  }
+})
 
 function stepsFixture() {
   return [
@@ -200,7 +217,7 @@ test('dsh-session URI проходит decodeSessionReferenceUri: id возвр�
 test('client.js кодирует тот же каноничный URI, что и host (parity)', () => {
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   const b64 = /const base64url = \(id\) => \{[\s\S]*?\n\s*\}/.exec(source)?.[0]
-  const mentionOf = /const mentionOf = \(label, id\) => .*\n/.exec(source)?.[0]
+  const mentionOf = /const mentionOf = \(label, id\) => [^\r\n]*\r?\n/.exec(source)?.[0]
   assert.ok(b64 && mentionOf, 'в client.js найдены base64url и mentionOf')
   const build = new Function('TextEncoder', 'btoa', `${b64}\n${mentionOf}\nreturn mentionOf`)(
     TextEncoder,
@@ -214,7 +231,7 @@ test('client.js кодирует тот же каноничный URI, что и
 /** Плоская копия правила client.js: тесты не тащат в Node браузерный бандл. */
 function buildStepKeyRule() {
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  const literal = /const stepKeyRule = \{[\s\S]*?\n {8}\}\n/.exec(source)?.[0]
+  const literal = /const stepKeyRule = \{[\s\S]*?\r?\n {8}\}\r?\n/.exec(source)?.[0]
   assert.ok(literal, 'в client.js найдено правило stepKeyRule')
   return new Function(`${literal}\nreturn stepKeyRule`)()
 }

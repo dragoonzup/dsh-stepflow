@@ -1,0 +1,17 @@
+# Линейки принудительно LF: тесты parity (tests/state.test.mjs) вырезают из client.js
+# живые куски кода регулярками по отступам, и на Windows-клоне с core.autocrlf=true
+# (checkout даёт CRLF) три теста падали — «скачал с гита, npm test, 3 red».
+# eol=lf в .gitattributes перекрывает core.autocrlf: и в индексе, и в рабочем дереве LF.
+* text=auto eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.svg text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary

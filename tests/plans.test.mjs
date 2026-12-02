@@ -7,7 +7,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createPlanService } from '../lib/plans.js'
@@ -274,3 +274,210 @@ test('resumeAfterRestart: запись-«призрак» архивирован
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+/* ——— регрессии 02.12: продление активного плана, тексты ошибок парсера, молчание слушателя ——— */
+
+function awaitingPlan(root, planId) {
+  const state = buildInitialState({
+    planId,
+    objective: 'план в ожидании подтверждения',
+    steps: [{ n: 1, title: 'Первый шаг', body: 'первое тело', verify: null }],
+    workspace: root,
+    plannerSessionId: 'planner-old',
+  })
+  state.stopReason = 'awaiting_ack'
+  saveStateFile(root, state)
+  writePlanFiles(state)
+  return state
+}
+
+test('extend: %%N в чате дописывает шаги в активный план (регрессия: TypeError и молчание слушателя)', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    awaitingPlan(root, '2026-11-30-bbbb')
+    const service = makeService(root, { commits: [] })
+    const result = await service.extend({ workspace: root, text: '%%2 Второй: тело второго, verify: -', plannerSessionId: 'planner-old' })
+    const state = loadState(root)
+    assert.deepEqual(state.steps.map((step) => step.n), [1, 2], 'шаг дописан')
+    assert.equal(state.steps[1].status, 'planned', 'у дописанного шага есть статус (у extend-шага его не было)')
+    assert.equal(state.steps[1].verify, null, 'verify: - прочитан как «приёмки нет»')
+    assert.equal(result.started, false, 'под awaiting_ack петля не стартует — и рапорт этого не обещает')
+    assert.match(result.text, /дописаны к плану/)
+    assert.ok(existsSync(join(root, '.plan', 'tasks', '02.md')), 'задача 02.md записана')
+    assert.ok(readFileSync(join(root, '.plan', 'ROADMAP.md'), 'utf8').includes('Второй'), 'ROADMAP обновлён')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('extend: пропуск номера — типизированная ошибка с причиной и свободным номером', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    awaitingPlan(root, '2026-11-30-cccc')
+    const service = makeService(root, { commits: [] })
+    await assert.rejects(
+      () => service.extend({ workspace: root, text: '%%5 Пятый: тело пятого', plannerSessionId: 'planner-old' }),
+      (error) => {
+        assert.equal(error.code, 'PLAN_MARKER_INVALID')
+        assert.match(error.message, /следующий свободный/i)
+        assert.ok(!error.message.includes('undefined'), 'в тексте нет «undefined»: ' + error.message)
+        return true
+      },
+    )
+    assert.equal(loadState(root).steps.length, 1, 'состояние не тронуто')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('declare: пропуск номера — планировщик видит причину, а не «разбор не удался»', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { commits: [] })
+    await assert.rejects(
+      () => service.declare({ workspace: root, text: 'цель\n%%1 A: тело\n%%3 B: тело', plannerSessionId: 'planner-new', ack: true }),
+      (error) => {
+        assert.equal(error.code, 'PLAN_MARKER_INVALID')
+        assert.match(error.message, /пропуск/)
+        assert.match(error.message, /Следующий свободный номер — 2/)
+        return true
+      },
+    )
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('declare: предупреждение парсера в квитанции — текстом и без «undefined»', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { commits: [] })
+    const result = await service.declare({
+      workspace: root,
+      text: 'план %% без цифр\n%%1 A: тело, verify: -\n%%2 B: тело, verify: -',
+      plannerSessionId: 'planner-new',
+      ack: true,
+    })
+    assert.match(result.text, /MARKER_WITHOUT_DIGITS/)
+    assert.ok(!result.text.includes('undefined'), 'в квитанции нет «номер undefined»: ' + result.text)
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('слушатель: у новой сессии нет рабочего каталога — план не объявлен и причина видна в логе', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  const logs = []
+  try {
+    const service = createPlanService({
+      ctx: { workingDirectory: { get: () => undefined } },
+      getConfig: () => ({}),
+      log: (level, text) => logs.push(level + ': ' + text),
+      rememberHumanText: () => {},
+      recentHumanHashes: () => [],
+      deps: {
+        workspaceStatus: async () => ({ isRepo: false, clean: true, head: null }),
+        commitStep: async () => ({ sha: null }),
+        announceToPlanner: () => {},
+      },
+    })
+    service.onSessionEvent({ id: 'session-new' }, { type: 'user/message', source: { kind: 'user' }, content: [{ type: 'text', text: PLAN_TEXT }] })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(logs.some((line) => line.startsWith('warn:') && line.includes('рабочего каталога')), 'в логе есть причина пропуска: ' + JSON.stringify(logs))
+    assert.equal(existsSync(join(root, '.plan', 'state.json')), false, 'план не объявлен')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('plan_stop: чужой planId — PLAN_NOT_FOUND, своего плана касание только по своему id', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    openPlan(root, '2026-11-30-dddd')
+    const service = makeService(root, { commits: [] })
+    await assert.rejects(
+      () => service.stop({ workspace: root, planId: '2026-11-30-zzzz' }),
+      (error) => error.code === 'PLAN_NOT_FOUND',
+    )
+    assert.notEqual(loadState(root).stopReason, 'paused', 'чужим id план не останавливается')
+    const result = await service.stop({ workspace: root, reason: 'проверка' })
+    assert.match(result.text, /приостановлен/)
+    assert.equal(loadState(root).stopReason, 'paused', 'свой id останавливает')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('declare: planSource и textSha пишутся по каналу объявления (инструмент — не чат)', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { commits: [] })
+    const viaTool = await service.declare({ workspace: root, text: 'цель\n%%1 A: тело, verify: -', plannerSessionId: 'planner-tool', ack: true, source: 'tool:plan_declare' })
+    const toolState = loadState(root)
+    assert.equal(toolState.planSource, 'tool:plan_declare', 'канал объявления виден в state.json')
+    assert.match(String(toolState.textSha), /^[0-9a-f]{16}:\d+$/, 'хеш объявления записан, а не null')
+    assert.equal(toolState.plannerSessionId, 'planner-tool')
+    assert.match(viaTool.text, /цель «цель»/)
+
+    rmSync(join(root, '.plan', 'state.json'), { force: true })
+    const viaChat = await service.declare({ workspace: root, text: '%%1 B: тело, verify: -', plannerSessionId: 'planner-chat', ack: true })
+    const chatState = loadState(root)
+    assert.equal(chatState.planSource, 'listener', 'путь по умолчанию — слушатель чата')
+    assert.match(String(chatState.textSha), /^[0-9a-f]{16}:\d+$/)
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('declare: план без цели — квитанция говорит «цель не указана», а не пустые кавычки', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { commits: [] })
+    const result = await service.declare({
+      workspace: root,
+      text: '%%1 A: тело шага, verify: -\n%%2 B: тело шага, verify: -',
+      plannerSessionId: 'planner-nogoal',
+      ack: true,
+    })
+    assert.match(result.text, /цель не указана/, 'текст квитанции: ' + result.text)
+    assert.ok(!result.text.includes('цель «»'), 'пустых кавычек в квитанции нет')
+    assert.equal(loadState(root).objective, '', 'цель осталась пустой в состоянии — это нормальная форма плана с %%1 в первой строке')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+

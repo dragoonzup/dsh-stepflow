@@ -1,15 +1,33 @@
 # dsh-stepflow — Stepflow pipeline
 
-Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
-User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.3.5** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Design and the full plan: [`docs/PLUGIN-DESIGN.ru.md`](./docs/PLUGIN-DESIGN.ru.md) (v1.1, authoritative;
+the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN.md) is its English digest).
+User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
+manager renders for the bundle.
+
+Package version **0.3.7** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
 see table below). The watcher's timer is the step session's **silence window**, not the age
-of the prompt (a busy session is not a stopped one; cap `seamMaxSeconds`). M1–M5 are covered
-by 123 unit tests; the live GUI run is the remaining
-verification step, tracked by the acceptance checklists at the end of this file.
+of the prompt (a busy session is not a stopped one; cap `seamMaxSeconds`).
+
+Verification state, honestly:
+
+- **live, in the DSH web GUI** (`docs/LIVE-RUN.md`, plans `2026-11-30-ec88`, `2026-12-02-c19e`,
+  `2026-12-02-8659` on the `stepflow-demo` workspace): declare from a direct human message
+  (hash-checked), one session per step in strict order, acceptance by the plugin's own `verify`
+  run (exit code 0 → `done` + `step N: <title>` commit + summary), cursor advance, `blocked` halt
+  with a reason, resume after a `dsh web` restart, completion commit leaving a clean tree, the
+  read-only `GET /stepflow/state` contract answering over HTTP;
+- **live, negative paths**: `PLAN_DIRTY_TREE` (fixed in 0.3.2), `invalid session reference URI`
+  (0.3.1), `ack: 'True'` from the web composer (0.3.6) — each reproduced in the GUI, then fixed
+  and regression-tested;
+- **unit-tested only** (129 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+  `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
+  `plan_retry`, the extend path, the archive of a finished plan;
+- **not verified by eye**: the sidebar panel / turn-tail card / chip rendering in a browser
+  (the data contract behind them is verified live; the pixels need a human).
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
 session**, created and closed strictly in sequence; the plugin runs the step's `verify`
@@ -75,13 +93,17 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-123 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+129 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
 /`commitStep` (clean-tree gate, archive of a finished plan), the plan registry is redirected to
 a temp file. `node --check client.js` parses the client bundle; the client's `%%N` rule is
 extracted from `client.js` and run in Node by the state tests (forward-only queries, fence skip).
+
+The test suite cleans its scratch directories on exit (a `workspace()` helper registers each
+temp dir and a `process.on('exit')` hook removes them): before that fix, `npm test` leaked a temp
+directory per test, 307 `stepflow-state-*` directories on one machine.
 
 ## Seams verified against the installed DSH source
 
@@ -117,39 +139,99 @@ extracted from `client.js` and run in Node by the state tests (forward-only quer
 - the panel reads one exact read-only GET route (`/stepflow/state`), no mutation path at all;
 - two bundle rows (`stepflow`, `preset-step-worker`) instead of the design's three.
 
-## Install
+## Install from git
 
-Requires explicit user approval — it changes **every** session in the profile (design §11).
-Host rows need a `dsh web` restart; the client bundle applies over HMR.
+The bundle ships **no runtime npm dependencies**: a portable DSH bundle must not import
+`@deepseek-ai/*` at runtime, and `@deepseek-ai/cordis` is a peer that resolves from the DSH
+installation itself. Installation is therefore a file registration — no `npm install`, no build
+step, no network access beyond the clone.
 
-- Harness: ask the agent to run `plugin_manager` → `install_bundle` with this directory.
-- CLI: `dsh plugin --profile web add link:C:\Users\ss\DSHplagins\NewSessionPlug\dsh-stepflow`
+```powershell
+git clone https://github.com/dragoonzup/dsh-stepflow.git
+cd dsh-stepflow
+node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
+npm test           # 131 tests, green; optional, ~10 s, writes nothing outside %TEMP%
+```
+
+Register the checkout in the profile you use (pick one):
+
+- **Web GUI**: Settings ▸ Plugins ▸ Add plugin (local path) ▸ pick the cloned directory;
+- **Harness agent**: `plugin_manager` → `install_bundle` with `target` = the cloned directory
+  (`link:<path>` is the spec form the tool accepts);
+- **CLI**: `dsh plugin --profile web add link:C:\path\to\dsh-stepflow`.
+
+`cordis.patch.yml` contributes two rows: the `stepflow` host plugin and the `preset-step-worker`
+agent preset that step sessions run under. Installation changes **every** session of that profile
+(design §11), so it requires explicit user approval. A profile-resolution error
+(`cannot resolve profile bundle "@local/dsh-stepflow"`) after moving the checkout means the
+recorded link path is stale: `dsh plugin --profile web add link:<new path>` (or
+`plugin_manager` → `remove_bundle` + `install_bundle`) re-points it.
+
+After installing: restart the host (`dsh web`). Host rows (`index.js`, `lib/*`,
+`cordis.patch.yml`) are read at process start only; the client bundle (sidebar panel, turn-tail
+card, `%%N` chips) applies over HMR. The client half is declared for `platform: web`, so a
+headless/TUI/desktop host loads the host rows (tools, listener, pipeline) without the UI parts.
+
+Smoke-check the install without running a plan: ask the model `plan_status` in a workspace
+with no plan — the answer `PLAN_NOT_FOUND: в этом воркспейсе нет плана (.plan/state.json
+отсутствует)` means the tool is registered and reads workspace state. Then, in a clean git
+workspace (the `vcsMode: require_clean` gate demands `git status --porcelain` be empty), declare
+a plan with `plan_declare(text: <the exact text you sent>, ack: true)` — `ack: true` declares the
+plan and waits for `plan_resume`; the receipt names the plan id, the steps, and the cursor. Stop
+it with `plan_stop` to leave the workspace untouched apart from `.plan/`.
+
+Uninstall: `plugin_manager` → `remove_bundle`, or `dsh plugin --profile web remove stepflow`.
 
 ## Acceptance checklists (design §12)
 
-M0 (live):
-- [ ] new session visible in the sidebar titled `1/1 · M0 seam`, preset `step-worker`;
-- [ ] `turn/end` recorded in `.plan/m0-log.jsonl` and in the command receipt;
-- [ ] plugin's right to `create` confirmed live.
+Legend: `[x]` = observed live in the runs recorded in [`docs/LIVE-RUN.md`](./docs/LIVE-RUN.md)
+(plans `2026-11-30-ec88`, `2026-12-02-c19e`, `2026-12-02-8659`, `2026-12-02-7a32`);
+`[ ]` = unit-tested only, or needs a human eye. Nothing here is checked off from documentation.
+
+M0 (live seam chain):
+- [x] plugin's right to `create` a top-level session confirmed live (every step session);
+- [x] `create → activate → attach → rename → prompt` receipts and `turn/end` recorded in
+  `.plan/m0-log.jsonl` / `.plan/logs/NN.jsonl`;
+- [ ] sidebar title `1/1 · M0 seam` seen by eye (the seam receipt is the evidence; the pixels
+  need a human).
 
 M1–M2 (live):
-- [ ] `/stepflow-plan` from a human message creates `.plan/` files, declares steps, starts the pipeline;
-- [ ] steps run in separate sessions in strict order, titled `n/N · title`, visible in the sidebar;
-- [ ] red verify → one repair turn → failure record → pipeline continues;
-- [ ] `blocked`/`aborted` halt with `stopReason`; three `failed` halt.
+- [x] a human message with markers declares the plan: `.plan/` files appear, steps are declared,
+  the pipeline starts (listener path live with `c19e`; tool path live with `8659`, `7a32`);
+- [x] steps run in separate sessions in strict order, titled `n/N · title`, attached to the
+  workspace group in the sidebar (session `stepflow-2026-12-02-8659-1` ran 28 minutes under the
+  silence-window timer, step 2 took its session the second step 1 closed);
+- [x] acceptance is the exit code the plugin itself ran: `node check.js 4` → `exitCode 0` →
+  `done` + `step 1: Sub` commit `a5ad589`, cursor → 2 (and the same for steps 2, 3);
+- [x] `blocked` halts the pipeline with `stopReason` and a reason string (`c19e` step 1 asked a
+  question and waited: `status=blocked`, `lastNote: «шаг ждёт вас: конвейер встал.»`);
+- [ ] red verify → one repair turn → `.plan/failures/NN.md` → `failed` → continue, and the
+  three-consecutive-`failed` halt: unit-tested (driver tests), the dedicated red-acceptance run on
+  a copy workspace has not been executed in the GUI.
 
 M3 (live):
-- [ ] planner chat shows clickable `@[Шаг N](dsh-session:…)` links per closed step;
-- [ ] the step prologue carries the objective, cwd, prev-step link, summary paths, failure warnings.
+- [x] planner chat carries a per-step announcement with a `@[Шаг N](dsh-session:…)` mention, and
+  DSH rewrites it into a readable `@Шаг N` with a snapshot (the 0.3.1 incident is the proof of the
+  encoder contract: a non-canonical payload killed every step after the first);
+- [x] the step prologue carries the objective, cwd, the previous step's link, summary paths and
+  failure warnings (the same link is what triggered the 0.3.1 resolver path live).
 
-M4 (live, GUI):
-- [ ] right-sidebar tab "Stepflow pipeline" lists steps, statuses, cursor; clicking opens the session;
-- [ ] turn-tail card in the planner chat reflects the current step; hidden when no plan;
-- [ ] `%%N` keys in sent user messages render as status-coloured chips, the tooltip names the
-  step (number, title, status), and clicking a chip opens that key's step session;
-- [ ] panel, card and chips share one `/stepflow/state` poll per session (no per-component timer),
-  and the poll stops when the last subscriber unmounts.
+M4 (GUI, the data contract is live; the pixels need a human):
+- [x] `GET /stepflow/state?session=<id>` answers over HTTP with `plan.kind`, `planId`, `cursor`,
+  `running`, `stopReason`, `steps[].{n,status,sessionId,verify,flags}` — verified live 02.12.2026;
+- [ ] right-sidebar tab "Stepflow pipeline" lists steps/statuses/cursor and opens the session on
+  click; turn-tail card in the planner chat; `%%N` chips coloured by step status with the tooltip
+  and the click-to-session behavior (client bundle, rendered by the browser — needs your eyes);
+- [ ] panel, card and chips share one poll per session and the poll stops with the last
+  subscriber (code-level `useSyncExternalStore` store; not measured live).
 
 M5 (live):
-- [ ] after `dsh web` restart the plan resumes from the cursor; in-flight steps return to `ready`;
-- [ ] archived/unreachable step session yields `blocked`, not a silent success.
+- [x] after a `dsh web` restart the plan resumes from the cursor and in-flight steps return to
+  `ready` (observed at the 02.12 restart: resume announce for `c19e` with the step released);
+- [x] the restart scan is silent for a terminal plan: the console log of the start at 07:44:40
+  (2792 B) has **zero** `stepflow` lines, and the ghost registry record of the archived plan
+  `c19e` is pruned (`pruneRegistry`), leaving one registry entry for the workspace;
+- [x] a seam failure (activation refused, cold session, bad mention payload) settles as `blocked`
+  with a reason, not a silent success (0.3.1, 0.3.4 incidents, both reproduced live);
+- [ ] archived/unreachable step session yields `blocked` (unit-tested path for a session that
+  cannot be resumed).

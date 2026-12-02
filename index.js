@@ -1,5 +1,5 @@
 /**
- * stepflow — хост-половина плагина (дизайн PLUGIN-DESIGN.ru.md, в1.1).
+ * stepflow — хост-половина плагина (дизайн docs/PLUGIN-DESIGN.ru.md, в1.1).
  *
  * Один планировщик держит план с маркерами `%%N`; каждый шаг исполняется в
  * ОТДЕЛЬНОЙ сессии DSH, создаваемой и закрываемой строго по очереди; приёмку
@@ -25,7 +25,7 @@ import { makeDeps, neverAbortedSignal } from './lib/seams.js'
 import { createPlanService, PlanError } from './lib/plans.js'
 import { registerStepflowTools } from './lib/tools.js'
 import { registerStepflowRoute } from './lib/http.js'
-import { pruneRegistry, textSha } from './lib/state.js'
+import { newPlanId, pruneRegistry, textSha } from './lib/state.js'
 
 export const name = 'stepflow'
 
@@ -44,16 +44,8 @@ function stamp() {
   return new Date().toISOString()
 }
 
-/** ISO-дата + 4 hex (дизайн §5: `2026-11-30-a1b2`). */
-function newPlanId() {
-  const now = new Date()
-  const ymd = [
-    String(now.getFullYear()),
-    String(now.getMonth() + 1).padStart(2, '0'),
-    String(now.getDate()).padStart(2, '0'),
-  ].join('-')
-  return `${ymd}-${Math.random().toString(16).slice(2, 6)}`
-}
+// `newPlanId` — один источник в lib/state.js (дата + 4 hex, §5); локальная копия
+// расходилась бы с форматом реестра (у неё не было padEnd для короткого hex).
 
 function appendSeamLog(dir, record) {
   try {
@@ -282,7 +274,7 @@ export function apply(ctx, rawConfig = {}) {
       const workspace = cwdOf(invocation)
       const text = invocation.rawInput ?? ''
       memory.remember(invocation.agent.session.id, text)
-      return service.declare({ workspace, text, plannerSessionId: invocation.agent.session.id })
+      return service.declare({ workspace, text, plannerSessionId: invocation.agent.session.id, source: 'command:/stepflow-plan' })
         .then((result) => ({ kind: 'success', text: result.text }))
         .catch((error) => ({ kind: 'error', text: planErrorText(error) }))
     }))
