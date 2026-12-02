@@ -31,6 +31,21 @@ const codeError = (code, message) => {
 }
 
 /**
+ * Признак «объявить и ждать» (`ack`) из аргумента инструмента. Значение приходит
+ * по-разному: настоящий boolean, строка с регистром из Web-композера (`'True'`),
+ * число (`1`), модельные вариации (`'yes'`, `'да'`). Прежняя строгая сверка
+ * `args.ack === true` на `'True'` давала молчаливый запуск конвейера там, где
+ * планировщик просил план «объявить и подтвердить». Отрицание принимается только
+ * явное; пустота и мусор — это «не просили», то есть false.
+ */
+export function acknowledgeRequested(value) {
+  if (value === true || value === 1) return true
+  if (typeof value !== 'string') return false
+  const norm = value.trim().toLowerCase()
+  return norm === 'true' || norm === '1' || norm === 'yes' || norm === 'y' || norm === 'да'
+}
+
+/**
  * Регистрация инструментов планировщика и шаг-исполнителя.
  * @param {object} ctx контекст плагина
  * @param {object} service сервис планов (lib/plans.js)
@@ -71,10 +86,11 @@ export function registerStepflowTools(ctx, service, deps, getConfig) {
         if (!service.verifyDeclaredText(session?.id, text)) {
           throw codeError('PLAN_TEXT_MISMATCH', 'PLAN_TEXT_MISMATCH: текст плана не совпадает ни с одним из последних сообщений человека в этой сессии. plan_declare принимает только то, что сказал человек, дословно.')
         }
-        // ack доходит и строкой, и числом: строгий кодек инструмента не гарантирует
-        // настоящий boolean, а `args.ack === true` на 'true' даёт молчаливый запуск
-        // конвейера там, где планировщик просил план «объявить и ждать подтверждения».
-        const ack = args?.ack === true || args?.ack === 'true' || args?.ack === 1 || args?.ack === '1'
+        // ack доходит и настоящим boolean, и строкой, и числом: строгий кодек инструмента
+        // не гарантирован, а Web-композер маршалирует параметр как строку с регистром
+        // (`'True'`, `'YES'`). Прежняя сверка `args.ack === true` на `'True'` давала
+        // молчаливый запуск конвейера там, где планировщик просил план «объявить и ждать».
+        const ack = acknowledgeRequested(args?.ack)
         const result = await service.declare({ workspace: cwd, text, plannerSessionId: session?.id, ack })
         return { text: result.text }
       },
