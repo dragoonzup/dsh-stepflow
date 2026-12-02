@@ -217,7 +217,10 @@ directory per test, 307 `stepflow-state-*` directories on one machine.
 The bundle ships **no runtime npm dependencies**: a portable DSH bundle must not import
 `@deepseek-ai/*` at runtime, and `@deepseek-ai/cordis` is a peer that resolves from the DSH
 installation itself. Installation is therefore a file registration — no `npm install`, no build
-step, no network access beyond the clone.
+step, no network access beyond the clone. Measured, so the claim is not folklore: `npm install
+<packed tarball>` in an empty temp consumer against `registry.npmjs.org` exits 0 (npm pulls the
+peer `@deepseek-ai/cordis@4.1.0` from npm, which is public), and `npm test` in a clean clone of
+the tag passes with **no install at all**.
 
 ```powershell
 git clone https://github.com/dragoonzup/dsh-stepflow.git
@@ -228,10 +231,13 @@ npm test           # 141 tests, green; optional, ~15 s, writes nothing outside %
 
 Register the checkout in the profile you use (pick one):
 
-- **Web GUI**: Settings ▸ Plugins ▸ Add plugin (local path) ▸ pick the cloned directory;
+- **Web GUI**: the left rail's **Plugins** button → the panel *Plugins* ("Install, enable, and
+  configure plugins") → **Add plugin** → its «Choose how to add a plugin» menu → pick the cloned
+  directory (labels measured in the deployed 0.2.2-rc.5 GUI);
 - **Harness agent**: `plugin_manager` → `install_bundle` with `target` = the cloned directory
   (`link:<path>` is the spec form the tool accepts);
-- **CLI**: `dsh plugin --profile web add link:C:\path\to\dsh-stepflow`.
+- **CLI**: `dsh plugin --profile web add link:C:\path\to\dsh-stepflow` (`dsh plugin … ` forwards
+  the arguments to pnpm in the profile directory — verified against `dsh plugin --help`).
 
 `cordis.patch.yml` contributes two rows: the `stepflow` host plugin and the `preset-step-worker`
 agent preset that step sessions run under. Installation changes **every** session of that profile
@@ -246,10 +252,19 @@ chips, panel slots) is served from disk with a per-file content `rev`, so a **pa
 the GUI picks an edited client up — measured on the deployed install: `rev` moved
 `dd7ee7795476` → `e383968d1659` after an edit, and the reload ran the new module; the HMR
 receiver applies client edits without a reload only with `pnpm run dev:web` from a DSH checkout,
-which a plugin install never has. Verify a client install from the browser console:
+which a plugin install never has.
+Verify a client install from the browser console:
 `window.__stepflowClient` → `{factory, apply, notes: ["ok reg#0", …], applyError: null}`. The
 client half is declared for `platform: web`, so a headless/TUI/desktop host loads the host rows
-(tools, listener, pipeline) without the UI parts.
+(tools, listener, pipeline) without the UI parts. The plugin detail page re-reads `docs/DETAIL.md`
+from the installed directory on a **page reload** too (measured: a doc edit showed up after a
+reload, host not restarted), so documentation fixes need no restart.
+
+Verify by eye in the Plugins panel (measured in the deployed 0.2.2-rc.5 GUI, 02.12): the card
+title is the localized name (`Stepflow pipeline`), its version line reads live from
+`package.json` (`v0.3.13`), the description is the honest one from `locale/*.json`, the card icon
+renders from `icon.svg` (as a `data:image/svg+xml` `<img>`), and opening the card renders
+`docs/DETAIL.md` (sections Format / Commands / Acceptance / Configuration).
 
 Smoke-check the install without running a plan: ask the model `plan_status` in a workspace
 with no plan — the answer `PLAN_NOT_FOUND: в этом воркспейсе нет плана (.plan/state.json
