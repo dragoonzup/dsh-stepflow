@@ -349,7 +349,7 @@ test('declare: пропуск номера — планировщик видит
       (error) => {
         assert.equal(error.code, 'PLAN_MARKER_INVALID')
         assert.match(error.message, /пропуск/)
-        assert.match(error.message, /Следующий свободный номер — 2/)
+        assert.match(error.message, /следующий свободный номер — 2\b/i)
         return true
       },
     )
@@ -474,6 +474,30 @@ test('declare: план без цели — квитанция говорит «
     assert.match(result.text, /цель не указана/, 'текст квитанции: ' + result.text)
     assert.ok(!result.text.includes('цель «»'), 'пустых кавычек в квитанции нет')
     assert.equal(loadState(root).objective, '', 'цель осталась пустой в состоянии — это нормальная форма плана с %%1 в первой строке')
+  }
+  finally {
+    delete process.env.STEPFLOW_REGISTRY_FILE
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('declare: пропуск номера — фраза про свободный номер звучит один раз, а не дважды', async () => {
+  const root = workspace()
+  const registry = join(root, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = registry
+  try {
+    const service = makeService(root, { commits: [] })
+    await assert.rejects(
+      () => service.declare({ workspace: root, text: 'цель\n%%1 A: тело\n%%3 B: тело', plannerSessionId: 'planner-dup', ack: true }),
+      (error) => {
+        const mentions = (String(error.message).match(/свободный номер/gi) ?? []).length
+        assert.equal(mentions, 1, 'фраза «свободный номер» одна: ' + error.message)
+        assert.equal((String(error.message).match(/PLAN_MARKER_INVALID/g) ?? []).length, 1, 'код в тексте один: ' + error.message)
+        assert.match(error.message, /пропуск/)
+        return true
+      },
+    )
   }
   finally {
     delete process.env.STEPFLOW_REGISTRY_FILE

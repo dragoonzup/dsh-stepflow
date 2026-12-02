@@ -23,7 +23,7 @@ Verification state, honestly:
 - **live, negative paths**: `PLAN_DIRTY_TREE` (fixed in 0.3.2), `invalid session reference URI`
   (0.3.1), `ack: 'True'` from the web composer (0.3.6) — each reproduced in the GUI, then fixed
   and regression-tested;
-- **unit-tested only** (129 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+- **unit-tested only** (132 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan;
 - **not verified by eye**: the sidebar panel / turn-tail card / chip rendering in a browser
@@ -93,7 +93,7 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-129 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+132 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
@@ -150,7 +150,7 @@ step, no network access beyond the clone.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 131 tests, green; optional, ~10 s, writes nothing outside %TEMP%
+npm test           # 132 tests, green; optional, ~10 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):
