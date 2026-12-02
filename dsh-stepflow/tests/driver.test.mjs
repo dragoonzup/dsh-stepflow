@@ -126,6 +126,11 @@ function fakeDeps(options = {}) {
       log.commits.push({ cwd, message })
       return { sha: `c${log.commits.length}` }
     },
+    async workspaceStatus() {
+      // Коммит завершения плана (§13.10) смотрит на дерево: по умолчанию репозиторий есть
+      // и он грязный — артефакты закрытия шага в нём лежат.
+      return options.vcs ?? { isRepo: true, clean: false }
+    },
     async lastAcceptedCommit() { return { sha: 'base123' } },
     async announceToPlanner({ workspace, text }) { log.announces.push({ workspace, text }) },
     readStepReport(_workspace, n) {
@@ -581,5 +586,45 @@ test('сбой шва (активация) = blocked и остановка; plan
     assert.equal(fixed.log.created.length, 3, 'после возобновления идут все три шага')
   } finally {
     rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('завершение плана = ровно один коммит завершения с id плана (§13.10, 0.3.5)', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, [THREE[0]])
+    const deps = fakeDeps()
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    assert.deepEqual(loadState(workspace).steps.map((s) => s.status), ['done'])
+    const finish = deps.log.commits.filter((c) => c.message.startsWith('plan: план '))
+    assert.equal(finish.length, 1, 'коммит завершения ровно один')
+    assert.match(finish[0].message, /2026-11-30-drv1 завершён \(1:done\)/, 'коммит называет план и статусы шагов')
+    assert.equal(deps.log.commits.length, 2, 'один пошаговый коммит + один завершающий')
+    assert.match(result.report, /завершён, артефакты закрытия закоммичены/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('halt на blocked не завершает план; чистое дерево коммита не просит', async () => {
+  const stalledWorkspace = root()
+  const cleanWorkspace = root()
+  try {
+    planFixture(stalledWorkspace, [THREE[0], THREE[1]])
+    const stalled = fakeDeps({ end: async (n) => (n === 1 ? { reason: 'blocked' } : { reason: 'completed' }) })
+    const first = await runPipeline({ planId: '2026-11-30-drv1', workspace: stalledWorkspace, config: configOf(), deps: stalled })
+    assert.equal(first.stopReason, 'blocked')
+    assert.equal(stalled.log.commits.filter((c) => c.message.startsWith('plan: план ')).length, 0, 'halt не завершает план')
+
+    planFixture(cleanWorkspace, [THREE[0]])
+    const clean = fakeDeps({ vcs: { isRepo: true, clean: true } })
+    const second = await runPipeline({ planId: '2026-11-30-drv1', workspace: cleanWorkspace, config: configOf(), deps: clean })
+    assert.equal(second.stopReason, null)
+    assert.deepEqual(loadState(cleanWorkspace).steps.map((s) => s.status), ['done'])
+    assert.equal(clean.log.commits.filter((c) => c.message.startsWith('plan: план ')).length, 0, 'чистое дерево не порождает коммит')
+  } finally {
+    rmSync(stalledWorkspace, { recursive: true, force: true })
+    rmSync(cleanWorkspace, { recursive: true, force: true })
   }
 })

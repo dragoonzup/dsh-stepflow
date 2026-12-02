@@ -232,6 +232,30 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
       stopReason = result.stopReason
       if (stopReason !== null) break
     }
+
+    // Коммит завершения плана (§13.10): закрытие последнего шага оставляет в дереве
+    // артефакты (`state.json`, `ROADMAP.md`, сводки). Без коммита дерево грязное, и
+    // следующее объявление плана упирается в `PLAN_DIRTY_TREE` по строгому
+    // `require_clean`. В 0.3.1 этот коммит был (`800cdaf`), в перезаписи драйвера
+    // (окно тишины, 0.3.3–0.3.4) он потерялся.
+    const finished = loadState(workspace)
+    const completed = finished !== null
+      && finished.steps.length > 0
+      && finished.steps.every((s) => TERMINAL_STATUSES.has(s.status))
+      && stopReason === null
+    if (completed && config.vcsMode !== 'off' && typeof deps.workspaceStatus === 'function') {
+      const status = await deps.workspaceStatus({ cwd: workspace })
+      if (status?.isRepo === true && status.clean === false) {
+        const done = await deps.commitStep({
+          cwd: workspace,
+          message: `plan: план ${planId} завершён (${finished.steps.map((s) => `${s.n}:${s.status}`).join(' ')})`,
+          touchedFiles: [],
+        })
+        report.push(done?.sha
+          ? `🏁 план ${planId} → завершён, артефакты закрытия закоммичены (${done.sha})`
+          : `план ${planId} → завершён; коммит артефактов не выполнен: ${done?.skipped ?? 'git не ответил'}`)
+      }
+    }
   } finally {
     if (runningLoops.get(planId) === control) runningLoops.delete(planId)
     // Собираем подписки: утечка слушателя на шаг = утечка памяти хоста.
