@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.16** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.17** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -34,8 +34,15 @@ Verification state, honestly:
   stdio pipes behind and every finished step left a live 600 s silence-window timer in the host's
   event loop (0.3.12, pinned by a timer assertion); every plugin log line printed **twice**
   (`console.warn` returns `undefined`, so `?? console.log(text)` re-emitted it — 0.3.13, found
-  while checking the packed artifact, pinned by counting the announce line; a crash between the temp write and the rename of the atomic state writer left `state.json.<pid>.<ms>.tmp` scraps in `.plan/`, and plan commits run `git add -A`, so those scraps landed in the user's git history (0.3.15 - the writer sweeps scraps of the same target older than a minute and leaves a live peer's fresh tmp alone, pinned by a test in `tests/state.test.mjs`); `lib/state.js` imported `tmpdir` and never used it, and its header named the registry path `$DSH_HOME/.dsh/stepflow/plans.json` while the code uses `$DSH_HOME/stepflow/plans.json` (0.3.15 - fixed; a scan test asserts every `node:*` import is used, and two more scans keep the prose clean (no CJK characters inside Cyrillic text; no Latin letters glued to Cyrillic mid-word))) —
-- **unit-tested only** (146 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+  while checking the packed artifact, pinned by counting the announce line; a crash between the temp write and the rename of the atomic state writer left `state.json.<pid>.<ms>.tmp` scraps in `.plan/`, and plan commits run `git add -A`, so those scraps landed in the user's git history (0.3.15 - the writer sweeps scraps of the same target older than a minute and leaves a live peer's fresh tmp alone, pinned by a test in `tests/state.test.mjs`); `lib/state.js` imported `tmpdir` and never used it, and its header named the registry path `$DSH_HOME/.dsh/stepflow/plans.json` while the code uses `$DSH_HOME/stepflow/plans.json` (0.3.15 - fixed; a scan test asserts every `node:*` import is used, and two more scans keep the prose clean (no CJK characters inside Cyrillic text; no Latin letters glued to Cyrillic mid-word); the plans registry is one file per machine and
+   several DSH processes write it (web + CLI, two profiles); read-modify-write without a version
+   check lost records and crashed writers - measured 4 processes x 8 writes giving 8 records of 32
+   on disk with 3 writers crashing on `renameSync`, and a plan lost by the registry cannot be found
+   by its planner session after a host restart; 0.3.17 added an exclusive lock file
+   (`plans.json.lock`, stale after 15 s) plus optimistic CAS on a registry `revision`, measured at
+   32/32, 80/80 and 144/144 concurrent records with no crashing writer, and the driver survives an
+   index write failure because the plan's own state file is the authority)) —
+- **unit-tested only** (147 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
   (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
@@ -162,7 +169,7 @@ tar -xzf "$env:TEMP\stepflow-pack\local-dsh-stepflow-<version>.tgz" -C "$env:TEM
 node scripts\verify-packed.mjs "$env:TEMP\stepflow-pack\package"   # exit 0 = ok, prints a JSON report
 ```
 
-146 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
+147 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
 the HTTP route, the durable listener, and the unload disposer (`tests/boot.test.mjs`) — so the
 installer's "registered the clone, does it come up" is checked without starting DSH.
 `tests/e2e-pipeline.test.mjs` goes further and runs the **pipeline end to end** on the same mock:
@@ -232,7 +239,7 @@ the tag passes with **no install at all**.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 146 tests, green; optional, ~15 s, writes nothing outside %TEMP%
+npm test           # 147 tests, green; optional, ~15 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):

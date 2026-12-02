@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 import {
   STATE_SCHEMA,
   buildInitialState,
@@ -473,3 +474,50 @@ test('атомарная запись не оставляет осколков t
   assert.deepEqual(tmpSiblings(), [], 'после последней записи осколков нет')
 })
 
+
+test('конкурентная запись реестра из нескольких процессов не теряет планы', async () => {
+  // Замер до замка: 4 процесса по 8 записей -> 8 записей на диске из 32, три писателя
+  // падают на rename; CAS с повторами улучшил до 30-32, но 8 писателей теряли 34 из 80.
+  // После замка: 8x10 -> 80, 12x12 -> 144. Тест повторяет суть на 3 процессах.
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-race-test-'))
+  const regFile = join(dir, 'plans.json')
+  process.env.STEPFLOW_REGISTRY_FILE = regFile
+  const stateModule = new URL('../lib/state.js', import.meta.url)
+  const childFile = join(dir, 'writer.mjs')
+  const childSource = [
+    'const s = await import(process.argv[2])',
+    'const tag = process.argv[3]',
+    'const n = Number(process.argv[4])',
+    'for (let i = 0; i < n; i += 1) {',
+    '  s.registerPlan({ planId: `${tag}-${i}`, workspace: `/ws/${tag}-${i}`, plannerSessionId: `${tag}-p${i}` })',
+    '}',
+  ].join('\n')
+  writeFileSync(childFile, childSource, 'utf8')
+
+  const writers = 3
+  const perWriter = 5
+  const exits = await Promise.all(
+    Array.from({ length: writers }, (_, index) => {
+      const tag = String.fromCharCode(65 + index)
+      return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [childFile, stateModule.href, tag, String(perWriter)], {
+          stdio: 'ignore',
+          env: { ...process.env, STEPFLOW_REGISTRY_FILE: regFile },
+        })
+        child.on('error', reject)
+        child.on('exit', (code) => resolve({ tag, code }))
+      })
+    }),
+  )
+
+  const registry = JSON.parse(readFileSync(regFile, 'utf8'))
+  const expected = writers * perWriter
+  assert.deepEqual(exits.map((entry) => entry.code), Array(writers).fill(0), `писатели не падают: ${JSON.stringify(exits)}`)
+  assert.equal(registry.plans.length, expected, `реестр не теряет записи: ${registry.plans.length} из ${expected}`)
+  const ids = new Set(registry.plans.map((plan) => plan.planId))
+  assert.equal(ids.size, expected, 'каждый план на месте, дублей нет')
+  assert.equal(typeof registry.revision, 'number', 'реестр несёт номер ревизии для CAS')
+
+  delete process.env.STEPFLOW_REGISTRY_FILE
+  rmSync(dir, { recursive: true, force: true })
+})
