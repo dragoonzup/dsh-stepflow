@@ -45,10 +45,13 @@ async function main() {
   result.manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
 
   const mod = await import(pathToFileURL(entry).href)
+  if (mod.inject.includes('webServer')) {
+    problems.push('webServer sits in the static inject: cordis keeps a plugin fiber INACTIVE until every injected service is active (_refresh -> _setEpoch), so on a host without a web server the plugin would never activate')
+  }
   result.exportedName = mod.name
   result.inject = mod.inject
   if (mod.name !== 'stepflow') problems.push(`экспорт name = ${JSON.stringify(mod.name)}, ожидался "stepflow"`)
-  for (const key of ['sessionController', 'commands', 'workingDirectory', 'tools', 'webServer']) {
+  for (const key of ['sessionController', 'commands', 'workingDirectory', 'tools']) {
     if (!mod.inject.includes(key)) problems.push(`inject не хватает: ${key}`)
   }
 
@@ -80,7 +83,8 @@ async function main() {
   result.route = routes.length === 1 ? routes[0].path : null
   if (routes.length !== 1) problems.push(`exact-роут /stepflow/state: ${routes.length}, ожидался 1`)
   if (calls.listeners.filter((entry) => entry.topic === 'session/event').length < 1) problems.push('слушатель session/event не зарегистрирован')
-  if (calls.effects.length !== 1) problems.push(`ctx.effect вызван ${calls.effects.length} раз, ожидался 1`)
+  const mainEffects = calls.effects.filter((entry) => !entry.fromInject)
+  if (mainEffects.length !== 1) problems.push(`ctx.effect (main) вызван ${calls.effects.length} раз, ожидался 1`)
 
   // Конвейер из распакованного пакета: сообщение человека -> план -> шаг -> turn/end -> приёмка.
   emit(calls, { id: 'planner-packed' }, {
@@ -125,7 +129,8 @@ async function main() {
   if (payload?.plugin !== 'stepflow') problems.push(`тело роута: plugin = ${JSON.stringify(payload?.plugin)}`)
 
   // Выгрузка снимает всё, что зарегистрировал артефакт.
-  calls.effects[0].fn()()
+  calls.effects.find((entry) => !entry.fromInject).dispose()
+  for (const entry of calls.effects.filter((item) => item.fromInject)) entry.dispose?.()
   result.cleanup = {
     routes: calls.routeDisposed,
     listeners: calls.listenerOff,
@@ -136,6 +141,26 @@ async function main() {
   if (calls.listenerOff < 1) problems.push('дизпозер не снял слушателей')
   if (calls.commandDisposed !== calls.commands.length) problems.push(`дизпозер снял команд: ${calls.commandDisposed}/${calls.commands.length}`)
   if (calls.toolDisposed !== calls.tools.length) problems.push(`дизпозер снял инструментов: ${calls.toolDisposed}/${calls.tools.length}`)
+
+  // Activation on a host without a web server (the 0.3.16 fix), measured on the packed artifact.
+  const ws2 = join(root, 'repo2')
+  mkdirSync(ws2, { recursive: true })
+  const { ctx: bareCtx, calls: bareCalls } = makeCtx(ws2, { without: ['webServer'] })
+  mod.apply(bareCtx, {})
+  result.withoutWebServer = {
+    commands: bareCalls.commands.length,
+    tools: bareCalls.tools.length,
+    listeners: bareCalls.listeners.length,
+    routes: bareCalls.routes.length,
+    routeInjectRan: bareCalls.injects[0]?.ran ?? null,
+  }
+  if (bareCalls.commands.length !== 7) problems.push(`host without webServer: commands ${bareCalls.commands.length}, expected 7`)
+  if (bareCalls.tools.length !== 7) problems.push(`host without webServer: tools ${bareCalls.tools.length}, expected 7`)
+  if (bareCalls.listeners.filter((entry) => entry.topic === 'session/event').length < 1) problems.push('host without webServer: session/event listener missing')
+  if (bareCalls.routes.length !== 0) problems.push(`host without webServer: route registered (${bareCalls.routes.length})`)
+  if (bareCalls.injects[0]?.ran !== false) problems.push('host without webServer: the route sub-fiber ran although no web server exists')
+  bareCalls.effects.find((entry) => !entry.fromInject)?.dispose?.()
+  for (const entry of bareCalls.effects.filter((item) => item.fromInject)) entry.dispose?.()
 
   delete process.env.STEPFLOW_REGISTRY_FILE
   rmSync(root, { recursive: true, force: true })

@@ -51,10 +51,16 @@ Verification state, honestly:
   declared from a human message, the step session is created exactly once, acceptance is decided
   by `verify`'s exit code, `step 1: …` lands in git history, and the unload disposer releases the
   route, listeners, commands and tools. Measured: `ok: true`, exit 0, one log line per event,
-  tarball of 24 files (256 kB packed, 563.7 kB unpacked); an anonymous
-  `git clone --branch v0.3.15 --depth 1` of the public
-  repo (HEAD `897293e`, 38 files) passes `npm test` 145/145 with **no `npm install`**, and its own
-  `npm pack` → `tar -xzf` → `verify-packed` run answers `ok: true`, `problems: []`, exit 0; the extracted `lib/state.js` is probed separately: a stale `state.json.*.tmp` scrap is swept and `state.json` survives (`sweepWorks: true`).
+  tarball of 24 files (265.0 kB packed, 593.4 kB unpacked); an anonymous
+  `git clone --branch v0.3.16 --depth 1` of the public repo (HEAD `96f714a`, 38 files) passes
+  `npm test` 146/146 with **no `npm install`**, and its own `npm pack` -> `tar -xzf` ->
+  `verify-packed` run answers `ok: true`, `problems: []`, exit 0: a plan from a human message, a
+  step accepted by `verify` exit code, a `step 1: …` commit, the route answering `200` with
+  `plugin: "stepflow"`, and the unload disposer releasing route + 2 listeners + 7 commands +
+  7 tools; the same script probes activation **without** a web server and reports
+  `commands: 7, tools: 7, listeners: 1, routes: 0, routeInjectRan: false`; the extracted
+  `lib/state.js` sweeps a stale `state.json.*.tmp` scrap and keeps `state.json` intact
+  (`sweepWorks: true`).
 - **verified by eye in the deployed GUI** (0.3.9, screenshot
   [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png)): the `%%N` chips
   render inside the sent human message (keys `%%1…%%3` of a declared plan, `stepflow-key--muted`),
