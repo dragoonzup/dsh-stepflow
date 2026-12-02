@@ -2,11 +2,13 @@
 
 Design and the full plan: [`../PLUGIN-DESIGN.ru.md`](../PLUGIN-DESIGN.ru.md) (v1.1, authoritative).
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md).
-Package version **0.3.2** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.3** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
-see table below). M1–M5 are covered by 109 unit tests; the live GUI run is the remaining
+see table below). The watcher's timer is the step session's **silence window**, not the age
+of the prompt (a busy session is not a stopped one; cap `seamMaxSeconds`). M1–M5 are covered
+by 114 unit tests; the live GUI run is the remaining
 verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
