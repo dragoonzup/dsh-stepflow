@@ -56,7 +56,7 @@ const goodReport = (n) => ({
 })
 
 /**
- * Фейковый宿主: сессии, turn/end, verify, git, анонсы — всё записывается в журнал.
+ * Фейковый хост: сессии, turn/end, verify, git, анонсы — всё записывается в журнал.
  * @param {object} options { verify: (n, attempt)=>{exitCode,output}, end: (n,attempt)=>{reason}, failCreate:Set }
  */
 function fakeDeps(options = {}) {

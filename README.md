@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.13** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.14** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -35,7 +35,7 @@ Verification state, honestly:
   event loop (0.3.12, pinned by a timer assertion); every plugin log line printed **twice**
   (`console.warn` returns `undefined`, so `?? console.log(text)` re-emitted it — 0.3.13, found
   while checking the packed artifact, pinned by counting the announce line) —
-- **unit-tested only** (141 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+- **unit-tested only** (142 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
   (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
@@ -156,7 +156,7 @@ tar -xzf "$env:TEMP\stepflow-pack\local-dsh-stepflow-<version>.tgz" -C "$env:TEM
 node scripts\verify-packed.mjs "$env:TEMP\stepflow-pack\package"   # exit 0 = ok, prints a JSON report
 ```
 
-141 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
+142 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
 the HTTP route, the durable listener, and the unload disposer (`tests/boot.test.mjs`) — so the
 installer's "registered the clone, does it come up" is checked without starting DSH.
 `tests/e2e-pipeline.test.mjs` goes further and runs the **pipeline end to end** on the same mock:
@@ -226,7 +226,7 @@ the tag passes with **no install at all**.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 141 tests, green; optional, ~15 s, writes nothing outside %TEMP%
+npm test           # 142 tests, green; optional, ~15 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):

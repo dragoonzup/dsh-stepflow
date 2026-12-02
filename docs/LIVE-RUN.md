@@ -750,3 +750,60 @@ published-виде чинят `index.js`, `lib/*` и тесты; тег `v0.3.12
   `chip: 0`/`card: 0` в просмотренных чатах ожидаемо (чипы рисуются в сообщениях с `%%N`, карточка
   — в чате, чья сессия ведёт активный план; записанные планы закрыты).
 
+## 0.3.13 (дописано 2): карты экспорта, LICENSE, ссылки README и теги на гитхабе (02.12)
+
+- **`exports` установленному пакету соответствуют.** Временный consumer + `npm install` tarball →
+  щуп на `import.meta.resolve`: `@local/dsh-stepflow` → `index.js`; `/client` → `client.js`;
+  `/lib/config.js`, `/lib/driver.js` → соответствующие файлы; `/locale/en.json`, `/locale/ru.json`;
+  `/icon` → `icon.svg`; `/package.json` → `package.json`. Отрицательные случаи:
+  `/lib/../index.js` → `ERR_INVALID_MODULE_SPECIFIER` (защита от выхода за карту),
+  `/secret.js` → `ERR_PACKAGE_PATH_NOT_EXPORTED` (карта границ реально держит). Импорт хост-модуля
+  из установленного пакета проходит: `name = stepflow`, `inject =
+  sessionController,commands,workingDirectory,tools,webServer`. Первый замер был сломан у меня в
+  щупе (склейка `@local/dsh-stepflow` + `./client` в невалидный спецификатор) — перемерено
+  правильно; «дефекта экспорта» нет.
+- **LICENSE**: MIT, правообладатель `dragoonzup`, год 2026 (часы машины — декабрь 2026); текст
+  стандартный, полный. Лежит в корне и попадает в tarball (замер списка файлов пакета).
+- **Ссылки README и docs живые**: `./docs/DETAIL.md`, `./docs/LIVE-RUN.md`,
+  `./docs/PLUGIN-DESIGN.md`, `./docs/PLUGIN-DESIGN.ru.md`,
+  `./docs/evidence/chips-live-0.3.9.png` — все существуют; из `docs/LIVE-RUN.md` относительная
+  ссылка `../lib/tools.js` существует.
+- **Теги на гитхабе**: `v0.3.7 … v0.3.13` висят, у каждого есть `tarball_url`/`zipball_url` —
+  установщик может взять зафиксированный релизный архив, а не `master`. Метаданные репозитория
+  дополнены: homepage → якорь `#install-from-git`, topics (`deepseek-harness`, `dsh`,
+  `dsh-plugin`, `cordis`, `plugin`, `pipeline`, `planner`, `agent-workflow`, `sessions`);
+  описание репозитория не менялось.
+- **Почему живой прогон конвейера нельзя делать на текущем процессе:** хост-половина читается на
+  старте процесса, в памяти сейчас сборка до 0.3.12 (дефект заголовка с точкой) и до 0.3.13
+  (двойная печать строк журнала). Прогон на ней показал бы `1/1 · шаг 1` и удвоенный лог —
+  это свидетельство про старый билд, а не про опубликованный. Отсюда и требование рестарта.
+
+## 0.3.14: карта экспорта у установленного пакета, LICENSE, ссылки, теги; закрыт класс дефектов prose (02.12)
+
+- **Карта экспорта измерена на установленном пакете** (временный consumer + `npm install` tarball,
+  щуп `import.meta.resolve`): `@local/dsh-stepflow` → `index.js`; `/client` → `client.js`
+  (так клиентский загрузчик DSH находит бандл UI); `/lib/config.js`, `/lib/driver.js` → свои файлы;
+  `/locale/en.json`, `/locale/ru.json`; `/icon` → `icon.svg`; `/package.json` → `package.json`.
+  Отрицательные ветки: `/lib/../index.js` → `ERR_INVALID_MODULE_SPECIFIER`, `/secret.js` →
+  `ERR_PACKAGE_PATH_NOT_EXPORTED`. Импорт хост-модуля из установленного пакета проходит:
+  `name = stepflow`, `inject = sessionController,commands,workingDirectory,tools,webServer`.
+  Первая попытка замера дала «все подпути падают» — из-за сломанного щупа (склейка
+  `@local/dsh-stepflow` + `./client`); перемерено корректно, дефекта экспорта нет.
+- **LICENSE**: MIT, правообладатель `dragoonzup`, год 2026 (часы машины — декабрь 2026); полный
+  стандартный текст; лежит в корне и попадает в tarball.
+- **Ссылки живые**: `./docs/DETAIL.md`, `./docs/LIVE-RUN.md`, `./docs/PLUGIN-DESIGN.md`,
+  `./docs/PLUGIN-DESIGN.ru.md`, `./docs/evidence/chips-live-0.3.9.png`, `../lib/tools.js` — все
+  существуют.
+- **Теги на гитхабе**: `v0.3.7 … v0.3.13` на месте, у каждого `tarball_url`/`zipball_url` — можно
+  ставить зафиксированный релизный архив. Метаданные репозитория дополнены: homepage → якорь
+  `#install-from-git`, topics (`deepseek-harness`, `dsh`, `dsh-plugin`, `cordis`, `plugin`,
+  `pipeline`, `planner`, `agent-workflow`, `sessions`); описание не менялось.
+- **Класс дефектов prose найден в самом репозитории и закрыт тестом.** При поиске устаревших
+  строк документации в двух местах кириллического текста оказались иероглифы: в комментарии
+  фейкового хоста `tests/driver.test.mjs` и в свежем разделе LIVE-RUN. Исправлено; в
+  `tests/boot.test.mjs` добавлен скан `index.js`, `client.js`, `README.md`, `lib/*.js`,
+  `locale/*.json`, `docs/*.md`, `tests/*.mjs`, `scripts/*.mjs` на Han/Hiragana/Katakana/Hangul.
+  Скан сработал на первом же прогоне на себе: мой комментарий-пояснение к тесту содержал примеры
+  иероглифов literals — тест их и поймал (`tests/boot.test.mjs:164`); примеры заменены описанием.
+  Тестов после этого — **142**, `npm test` выход 0.
+

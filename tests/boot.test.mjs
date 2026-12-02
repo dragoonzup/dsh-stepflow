@@ -1,15 +1,16 @@
 /**
  * Бут-тест хост-половины: плагин поднимается на mock-Cordis без DSH.
  *
- * Это закрывает дыру, которую не закрывали юнит-тесты модулей: 134 проверки
- * разбирали парсер, состояние, швы, контракты — но никто не доказывал, что
+ * Это закрывает дыру, которую не закрывали юнит-тесты модулей: они разбирали
+ * парсер, состояние, швы, контракты — но никто не доказывал, что
  * целый `apply(ctx)` исполняется от начала до конца, что команды, инструменты,
  * HTTP-роут и слушатель durable-событий действительно регистрируются, и что
  * выгрузка (effect-дизпозер) снимает всё зарегистрированное. Для установщика
  * «скачал с гита → поставил → работает» это и есть проверка «поставил»:
  * профиль-установка не даёт плагину официальных пакетов в рантайме, значит
  * любая ссылка на `@deepseek-ai/*` ломает установку у всех — за это тоже
- * стоит тест.
+ * стоит тест. Вторым сканом тот же тест держит закрытым класс дефектов, который
+ * порождает сам автор прозы: иероглифы, проскакивающие в кириллический текст.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -156,4 +157,32 @@ test('портативность: в рантайме нет ни одного �
       assert.equal(hits.length, 0, `${file}: нет ссылок ${pattern.source.replace(/\\/g, '')} в рантайме`)
     }
   }
+})
+
+test('проза без иероглифики: в коде, тестах, docs и locale нет CJK-символов', () => {
+  // Класс дефектов, который я сам же и производил: в кириллическую прозу проскакивали
+  // иероглифы (в комментарии драйвера, в разделе LIVE-RUN про рестарт). Примеры не
+  // приводим — сам скан на них и споткнётся. Скан держит класс закрытым.
+  const root = new URL('../', import.meta.url)
+  const files = ['index.js', 'client.js', 'README.md']
+  const walk = (dir, filter) => {
+    for (const entry of readdirSync(new URL(dir, root), { withFileTypes: true })) {
+      if (entry.isFile() && filter.test(entry.name)) files.push(`${dir}${entry.name}`)
+    }
+  }
+  walk('lib/', /\.js$/)
+  walk('locale/', /\.json$/)
+  walk('docs/', /\.md$/)
+  walk('tests/', /\.mjs$/)
+  walk('scripts/', /\.mjs$/)
+  assert.ok(files.length >= 25, `скан идёт по ${files.length} файлам, а не по одному`)
+  const cjk = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u
+  const offenders = []
+  for (const file of files) {
+    const lines = readFileSync(new URL(file, root), 'utf8').split('\n')
+    for (let i = 0; i < lines.length; i += 1) {
+      if (cjk.test(lines[i])) offenders.push(`${file}:${i + 1}`)
+    }
+  }
+  assert.deepEqual(offenders, [], `CJK в кириллической прозе: ${offenders.join(', ')}`)
 })
