@@ -365,3 +365,68 @@ test('pruneRegistry: запись архивированного плана-«п
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('клиент строит URL маршрута от базы страницы: GUI за префиксным прокси жив (замер 02.12.2026)', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // Замер на боевом развёртывании: `https://host/<prefix>/stepflow/state` = 200 (полный
+  // JSON плана), `https://host/stepflow/state` = 404 — прокси срезает префикс и в корень
+  // origin не маршрутизирует. Запрос `/stepflow/state` (ведущий слэш) из браузера уходит
+  // именно в корень origin => панель, карточка и чипы ловили 404 на таком GUI.
+  assert.match(source, /document\.baseURI/)
+  assert.match(source, /candidates\.push\(new URL\(rel, PAGE_BASE\)\.href\)/)
+  assert.match(source, /new URL\(`\/\$\{rel\}`, PAGE_BASE\)/)
+  assert.match(source, /winningBase = url\.slice\(0, url\.length - rel\.length\)/)
+  assert.equal(/fetch\(['"]\/stepflow/.test(source), false, 'fetch от корня origin — панель за префиксом ловит 404')
+  assert.equal(source.includes("'/stepflow/state'"), false, 'абсолютный путь маршрута в клиентском fetch')
+})
+
+
+test('клиент: выбор базы маршрута работает и за префиксным прокси, и в корне origin (исполняемый сниппет)', async () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // Извлечение толерантно к EOL: рабочий tree на Windows может быть CRLF (.gitattributes
+  // даёт LF только на clone), якорь `^ {8}}$` с флагом `m` работает в обоих случаях.
+  const snippet = source.match(/const PAGE_BASE =[\s\S]*?async function loadState\(sessionId\) \{[\s\S]*?^\s{8}\}\s*$/mu)
+  assert.ok(snippet !== null, 'не вырезан фрагмент выбора базы маршрута из client.js')
+  assert.ok(snippet[0].length > 400, 'слишком короткий фрагмент базы маршрута: ' + snippet[0].length)
+  const factory = new Function('document', 'fetch', `${snippet}\nreturn { loadState }`)
+
+  // Развёртывание за префиксом: страница https://host/<prefix>/, маршрут живёт там же,
+  // корень origin — 404 (боевой замер 02.12.2026).
+  const hrefOf = (url) => (typeof url === 'string' ? url : String(url?.href ?? url))
+  const asked = []
+  const loadPrefixed = factory(
+    { baseURI: 'https://host/ZlubOV/' },
+    async (url) => {
+      const href = hrefOf(url)
+      asked.push(href)
+      return href === 'https://host/ZlubOV/stepflow/state?session=s1'
+        ? { ok: true, status: 200, json: async () => ({ ok: true, marker: 'prefix' }) }
+        : { ok: false, status: 404, json: async () => ({}) }
+    },
+  ).loadState
+  assert.deepEqual(await loadPrefixed('s1'), { ok: true, marker: 'prefix' }, 'маршрут за префиксом должен читаться с первой попытки')
+  assert.deepEqual(asked, ['https://host/ZlubOV/stepflow/state?session=s1'], 'обращение в корень origin при префиксе недопустимо: ' + asked.join(', '))
+
+  // Развёртывание в корне origin: страница https://host/, маршрут там же.
+  const askedRoot = []
+  const loadRoot = factory(
+    { baseURI: 'https://host/' },
+    async (url) => {
+      askedRoot.push(hrefOf(url))
+      return hrefOf(url) === 'https://host/stepflow/state?session=s2'
+        ? { ok: true, status: 200, json: async () => ({ ok: true, marker: 'root' }) }
+        : { ok: false, status: 404, json: async () => ({}) }
+    },
+  ).loadState
+  assert.deepEqual(await loadRoot('s2'), { ok: true, marker: 'root' }, 'маршрут в корне origin должен читаться')
+
+  // Полный отказ обеих баз — ошибка с кодом последнего ответа, не тихий успех.
+  await assert.rejects(
+    factory({ baseURI: 'https://host/ZlubOV/' }, async () => ({ ok: false, status: 503, json: async () => ({}) })).loadState('s3'),
+    (error) => {
+      assert.match(String(error.message), /503/)
+      return true
+    },
+  )
+})
+

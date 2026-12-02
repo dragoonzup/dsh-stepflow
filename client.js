@@ -217,11 +217,45 @@ window.__ModuleLoader__.load({
           }
         }
 
+        /**
+         * База HTTP-маршрута плагина. Веб-GUI может стоять за прокси, срезающим префикс
+         * (https://host/<prefix>/). Запрос от корня origin — `/stepflow/state` — уходит на
+         * https://host/stepflow/state, куда такой прокси не маршрутизирует: живой замер
+         * 02.12.2026 на боевом развёртывании дал `https://host/<prefix>/stepflow/state` = 200
+         * (полный JSON плана), `https://host/stepflow/state` = 404. Значит путь обязан быть
+         * относительным к адресу страницы (`document.baseURI`). GUI без префикса, наоборот,
+         * живёт в корне origin — поэтому база выбирается перебором: первая же успешная
+         * операция запоминает победившую базу, и дальше ходит только по ней.
+         */
+        const PAGE_BASE = (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '')
+          ? document.baseURI
+          : '/'
+        let winningBase = null
+
         async function loadState(sessionId) {
-          const url = sessionId === null ? '/stepflow/state' : `/stepflow/state?session=${encodeURIComponent(sessionId)}`
-          const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } })
-          if (response.ok !== true) throw new Error(`HTTP ${response.status}`)
-          return await response.json()
+          const rel = sessionId === null ? 'stepflow/state' : `stepflow/state?session=${encodeURIComponent(sessionId)}`
+          const candidates = []
+          if (winningBase !== null) candidates.push(new URL(rel, winningBase).href)
+          candidates.push(new URL(rel, PAGE_BASE).href)
+          candidates.push(new URL(`/${rel}`, PAGE_BASE).href)
+          const tried = new Set()
+          let lastError = null
+          for (const url of candidates) {
+            if (tried.has(url)) continue
+            tried.add(url)
+            try {
+              const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+              if (response.ok !== true) {
+                lastError = new Error(`HTTP ${response.status}`)
+                continue
+              }
+              winningBase = url.slice(0, url.length - rel.length)
+              return await response.json()
+            } catch (error) {
+              lastError = error
+            }
+          }
+          throw lastError ?? new Error('stepflow: маршрут состояния недоступен')
         }
 
         /**

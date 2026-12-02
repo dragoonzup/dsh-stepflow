@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.7** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.8** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -19,15 +19,23 @@ Verification state, honestly:
   (hash-checked), one session per step in strict order, acceptance by the plugin's own `verify`
   run (exit code 0 → `done` + `step N: <title>` commit + summary), cursor advance, `blocked` halt
   with a reason, resume after a `dsh web` restart, completion commit leaving a clean tree, the
-  read-only `GET /stepflow/state` contract answering over HTTP;
+  read-only `GET /stepflow/state` contract answering over HTTP — including through a
+  prefix-stripping proxy (`https://host/<prefix>/stepflow/state` = 200 with the full plan JSON,
+  measured on the deployed GUI);
 - **live, negative paths**: `PLAN_DIRTY_TREE` (fixed in 0.3.2), `invalid session reference URI`
   (0.3.1), `ack: 'True'` from the web composer (0.3.6) — each reproduced in the GUI, then fixed
-  and regression-tested;
-- **unit-tested only** (132 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+  and regression-tested; the client's origin-root fetch of the state route (`/stepflow/state`)
+  returning 404 behind a prefix-stripping proxy (0.3.8, measured: prefixed = 200, origin root
+  = 404) — the panel/card/chips read the route relative to the page URL now, with the base
+  chosen by probing and cached after the first success;
+- **unit-tested only** (134 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
-  `plan_retry`, the extend path, the archive of a finished plan;
-- **not verified by eye**: the sidebar panel / turn-tail card / chip rendering in a browser
-  (the data contract behind them is verified live; the pixels need a human).
+  `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
+  (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
+  tests against a stubbed `fetch`);
+- **not verified by eye**: the sidebar panel / turn-tail card / chip pixels in a browser
+  (the slot registration and the data path behind them are verified live; the rendering
+  needs a human).
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
 session**, created and closed strictly in sequence; the plugin runs the step's `verify`
@@ -93,7 +101,7 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-132 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+134 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
@@ -150,7 +158,7 @@ step, no network access beyond the clone.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 132 tests, green; optional, ~10 s, writes nothing outside %TEMP%
+npm test           # 134 tests, green; optional, ~10 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):
@@ -218,10 +226,19 @@ M3 (live):
 
 M4 (GUI, the data contract is live; the pixels need a human):
 - [x] `GET /stepflow/state?session=<id>` answers over HTTP with `plan.kind`, `planId`, `cursor`,
-  `running`, `stopReason`, `steps[].{n,status,sessionId,verify,flags}` — verified live 02.12.2026;
+  `running`, `stopReason`, `steps[].{n,status,sessionId,verify,flags}` — verified live 02.12.2026,
+  through the deployment's prefix-stripping proxy (`https://host/<prefix>/stepflow/state` = 200,
+  full plan JSON for the real planner session);
+- [x] the client reads that route **relative to the page URL**, not from the origin root: the
+  deployed GUI proved the old form dead (`https://host/stepflow/state` = 404 while the prefixed
+  route returns 200), so behind a proxy the panel/card/chips could never load; fixed in 0.3.8,
+  base chosen by probing (page base first, origin root as fallback) and cached after the first
+  success, covered by an executable test that runs the extracted client snippet against a stubbed
+  `fetch` for a prefixed deployment, a root deployment and a hard failure;
 - [ ] right-sidebar tab "Stepflow pipeline" lists steps/statuses/cursor and opens the session on
   click; turn-tail card in the planner chat; `%%N` chips coloured by step status with the tooltip
-  and the click-to-session behavior (client bundle, rendered by the browser — needs your eyes);
+  and the click-to-session behavior (client bundle, rendered by the browser — needs your eyes;
+  on the deployed GUI the panel has no data until the host restarts with 0.3.8);
 - [ ] panel, card and chips share one poll per session and the poll stops with the last
   subscriber (code-level `useSyncExternalStore` store; not measured live).
 
