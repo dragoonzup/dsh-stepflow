@@ -51,8 +51,10 @@ Verification state, honestly:
   declared from a human message, the step session is created exactly once, acceptance is decided
   by `verify`'s exit code, `step 1: …` lands in git history, and the unload disposer releases the
   route, listeners, commands and tools. Measured: `ok: true`, exit 0, one log line per event,
-  tarball of 24 files / 254.0 kB; an anonymous `git clone --branch v0.3.12` of the public repo
-  passes `npm test` 141/141 with **no `npm install`**;
+  tarball of 24 files (256 kB packed, 563.7 kB unpacked); an anonymous
+  `git clone --branch v0.3.13 --depth 1` of the public
+  repo (38 files) passes `npm test` 141/141 with **no `npm install`**, and its own
+  `npm pack` → `tar -xzf` → `verify-packed` run answers `ok: true`, exit 0;
 - **verified by eye in the deployed GUI** (0.3.9, screenshot
   [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png)): the `%%N` chips
   render inside the sent human message (keys `%%1…%%3` of a declared plan, `stepflow-key--muted`),
