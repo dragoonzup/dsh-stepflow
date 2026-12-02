@@ -70,6 +70,11 @@ async function runStepTurn(deps, state, step, config, attempt) {
   const created = await deps.ensureSession({ sessionId, cwd: state.workspace, preset: config.stepPresetId, title, planId: state.planId, n: step.n, attempt, state, step })
   // `create` может вернуть другой id (занятая болванка, уже начавшая тур): ведём всё дальше по созданному id.
   const session = created?.sessionId ?? sessionId
+  // Имя сессии, выданное при create, пишем в состояние СРАЗУ: `step_done` шаг-сессии резолвится
+  // по `state.steps[].sessionId`, и до записи реального id (finishStep) отчёт шага был бы
+  // STEP_NOT_FOUND. Живой прогон 2026-12-02: после рестарта хоста create вернул
+  // `session-…` вместо запрошенного `stepflow-<planId>-<n>` — весь тур шага не мог сдать отчёт.
+  if (session !== step.sessionId) patchStep(state.workspace, step.n, { sessionId: session })
   // Порядок dsh-schedule (runtime.ts:447-490): create → activate → joinWorkspace → name.
   // Холодная сессия не принимает prompt, пока её Agent не активирован.
   await deps.activateSession?.({ sessionId: session })
@@ -153,7 +158,8 @@ export async function runPipeline({ planId, workspace, config, deps, resume = fa
       // `endedAt: null`: перезахват шага (resumed/retry) обязан стирать финальную метку
       // прошлого витка, иначе в состоянии висит `endedAt` раньше нового `startedAt`.
       patchStep(workspace, step.n, { status: 'running', startedAt, endedAt: null, sessionId: step.sessionId ?? stepSessionId(state.planId, step.n, attempt), reason: null, detail: null })
-      // Реальный id созданной сессии записывает finishStep (turn.sessionId): create может вернуть другой id.
+      // Реальный id созданной сессии записывается сразу в runStepTurn (сразу после create),
+      // финиш лишь подтверждает его: до записи шаг-сессия не резолвилась в step_done.
 
       let turn = null
       try {

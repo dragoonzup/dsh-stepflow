@@ -8,7 +8,7 @@ attach → rename → watch → prompt`: a cold Session refuses `prompt` until i
 activated, so activation is a first-class seam (checked against the installed DSH source,
 see table below). The watcher's timer is the step session's **silence window**, not the age
 of the prompt (a busy session is not a stopped one; cap `seamMaxSeconds`). M1–M5 are covered
-by 117 unit tests; the live GUI run is the remaining
+by 118 unit tests; the live GUI run is the remaining
 verification step, tracked by the acceptance checklists at the end of this file.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
@@ -75,7 +75,7 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-117 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
+118 tests, no DSH needed: the driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`

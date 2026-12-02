@@ -452,6 +452,31 @@ test('захват шага стирает старый endedAt: running не «
   }
 })
 
+test('реальный id из create попадает в состояние сразу: шаг с переименованной сессией резолвится в step_done внутри тура', async () => {
+  const workspace = root()
+  try {
+    planFixture(workspace, THREE)
+    // Живой прогон 2026-12-02: после рестарта хоста `create` вернул `session-…` вместо
+    // запрошенного `stepflow-<planId>-<n>`, а реальный id писался только в finishStep —
+    // весь тур `step_done` шага отвечал STEP_NOT_FOUND и отчёт терялся (reportMissing).
+    const deps = fakeDeps({ createdId: (id) => (id.endsWith('-1') ? `session-created-${id}` : id) })
+    const basePrompt = deps.promptSession
+    let sessionIdAtPrompt = null
+    deps.promptSession = async (arg) => {
+      if (sessionIdAtPrompt === null) {
+        sessionIdAtPrompt = loadState(workspace).steps.find((s) => s.n === 1).sessionId
+      }
+      return basePrompt(arg)
+    }
+    const result = await runPipeline({ planId: '2026-11-30-drv1', workspace, config: configOf(), deps })
+    assert.equal(result.stopReason, null)
+    assert.equal(sessionIdAtPrompt, 'session-created-stepflow-2026-11-30-drv1-1', 'до prompt в состоянии уже id, выданный create')
+    assert.equal(loadState(workspace).steps[0].sessionId, sessionIdAtPrompt, 'id сохранён и после закрытия шага')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
 test('второй драйвер того же плана вытесняет первый (superseded)', async () => {
   const workspace = root()
   try {
