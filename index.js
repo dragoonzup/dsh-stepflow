@@ -250,7 +250,14 @@ export function apply(ctx, rawConfig = {}) {
     ctx,
     deps,
     getConfig: () => config,
-    log: (level, text) => console[level === 'error' ? 'error' : 'warn']?.(text) ?? console.log(text),
+    log: (level, text) => {
+      // `console.warn` и `console.error` возвращают undefined: прежний приём
+      // `console[…]?.(text) ?? console.log(text)` дописывал ту же строку вторично,
+      // и каждая строка журнала плагина печаталась дважды (двойная «план … из
+      // сообщения в сессии …» в выводе проверки собранного артефакта).
+      const sink = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log
+      sink.call(console, text)
+    },
     rememberHumanText: (sessionId, text) => memory.remember(sessionId, text),
     recentHumanHashes: (sessionId) => memory.hashes(sessionId),
   })

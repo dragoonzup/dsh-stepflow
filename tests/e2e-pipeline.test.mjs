@@ -59,6 +59,18 @@ test('конвейер от сообщения человека до закры�
   timers.install()
   apply(ctx, {})
 
+  // Журнал плагина печатается в захват, чтобы посчитать строки: приём
+  // `console[...]?.(text) ?? console.log(text)` в index.js печатал КАЖДУЮ строку
+  // дважды (`console.warn`/`console.error` возвращают undefined, и `??` досылал
+  // строку в `console.log`). Считаем строки, потом проигрываем их в консоль.
+  const logged = []
+  const realConsole = { log: console.log, warn: console.warn, error: console.error }
+  for (const level of ['log', 'warn', 'error']) {
+    console[level] = (...args) => {
+      logged.push(args.map((arg) => (typeof arg === 'string' ? arg : String(arg))).join(' '))
+    }
+  }
+
   const planText = [
     'Цель: один шаг, приёмка которого решается кодом возврата.',
     '',
@@ -154,6 +166,12 @@ test('конвейер от сообщения человека до закры�
   const registry = JSON.parse(readFileSync(process.env.STEPFLOW_REGISTRY_FILE, 'utf8'))
   const entries = Array.isArray(registry) ? registry : Object.values(registry ?? {})
   assert.ok(JSON.stringify(entries).includes(declared.planId), 'реестр содержит planId')
+
+  // Каждую строку журнал печатает ровно один раз.
+  for (const level of ['log', 'warn', 'error']) console[level] = realConsole[level]
+  const announce = logged.filter((line) => /из сообщения в сессии/.test(line))
+  assert.equal(announce.length, 1, `строка объявления плана напечатана ${announce.length} раз, ожидался 1: ${JSON.stringify(logged)}`)
+  for (const line of logged) console.log(line)
 
   calls.effects[0].fn()()
   // Плагин не оставляет взведённых таймеров в event loop хоста: резолверы окна

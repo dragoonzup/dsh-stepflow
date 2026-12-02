@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.12** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.13** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -27,7 +27,14 @@ Verification state, honestly:
   and regression-tested; the client's origin-root fetch of the state route (`/stepflow/state`)
   returning 404 behind a prefix-stripping proxy (0.3.8, measured: prefixed = 200, origin root
   = 404) — the panel/card/chips read the route relative to the page URL now, with the base
-  chosen by probing and cached after the first success;
+  chosen by probing and cached after the first success; a step title containing a dot
+  (`%%1 Создать note.txt: …`) voided the `Title: rest` shape, so the step session was named
+  `1/1 · шаг 1` (0.3.12, found by the end-to-end pipeline test); plan errors reached the model
+  without their code in the message text, only in `.code` (0.3.12); every child process left two
+  stdio pipes behind and every finished step left a live 600 s silence-window timer in the host's
+  event loop (0.3.12, pinned by a timer assertion); every plugin log line printed **twice**
+  (`console.warn` returns `undefined`, so `?? console.log(text)` re-emitted it — 0.3.13, found
+  while checking the packed artifact, pinned by counting the announce line) —
 - **unit-tested only** (141 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
@@ -36,6 +43,16 @@ Verification state, honestly:
   (`apply(ctx)` registers 7 commands, 7 tools, the `GET /stepflow/state` route and the durable
   listener; the one `ctx.effect` disposer releases all of them; a scan asserts no shipped file
   references `@deepseek-ai/*` at runtime — the invariant a profile install rests on);
+- **verified as a published artifact** (0.3.12–0.3.13): the check runs against the **extracted
+  npm tarball**, not the git tree — from a clone (the script uses the test helper),
+  `npm pack` → `tar -xzf` → `node scripts/verify-packed.mjs <package>` boots the unpacked package
+  on the mock Cordis and runs the pipeline in a throwaway
+  git repo: 7 commands and 7 tools registered, `GET /stepflow/state` answers 200 JSON, the plan is
+  declared from a human message, the step session is created exactly once, acceptance is decided
+  by `verify`'s exit code, `step 1: …` lands in git history, and the unload disposer releases the
+  route, listeners, commands and tools. Measured: `ok: true`, exit 0, one log line per event,
+  tarball of 24 files / 254.0 kB; an anonymous `git clone --branch v0.3.12` of the public repo
+  passes `npm test` 141/141 with **no `npm install`**;
 - **verified by eye in the deployed GUI** (0.3.9, screenshot
   [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png)): the `%%N` chips
   render inside the sent human message (keys `%%1…%%3` of a declared plan, `stepflow-key--muted`),
@@ -130,6 +147,11 @@ newer plan (the path is workspace-wide) is dropped, so the new plan resumes once
 ```
 npm test                          # = node --test (discovery of tests/*.test.mjs)
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
+
+# the published artifact (not the git tree) boots and runs the pipeline — writes to %TEMP% only:
+npm pack --pack-destination "$env:TEMP\stepflow-pack"
+tar -xzf "$env:TEMP\stepflow-pack\local-dsh-stepflow-<version>.tgz" -C "$env:TEMP\stepflow-pack"
+node scripts\verify-packed.mjs "$env:TEMP\stepflow-pack\package"   # exit 0 = ok, prints a JSON report
 ```
 
 141 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
