@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.9** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.10** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -50,6 +50,11 @@ Verification state, honestly:
   (fallback)`. The panel's body and title slots stay registered through `ctx.slots.inject`
   (the official sidebar packages register that way; a bare `slots.register` on the keyed slot
   is silently ignored), so the tab appears the day the host opens a plugin-usable kind;
+- **status of this profile** (honest): the checkout was re-pointed from `dsh-stepflow/` to the
+  repository root, and no host restart has run since — so the running process still carries the
+  pre-root host rows, and the host-side fixes of 0.3.7+ are inert until `dsh web` restarts. The
+  client half is live (chips verified in the GUI above); the full pipeline on the current build is
+  the one live run still owed, and it needs that restart;
 - **unit-tested only, and still needing eyes**: the turn-tail card pixels. The slot
   `conversation.chat.turnTail` is real (declared in the installed `dsh-client-ui-chat`, used by
   the official deliverables package) and the registration reports `ok`; the card renders only in
@@ -196,9 +201,15 @@ recorded link path is stale: `dsh plugin --profile web add link:<new path>` (or
 `plugin_manager` → `remove_bundle` + `install_bundle`) re-points it.
 
 After installing: restart the host (`dsh web`). Host rows (`index.js`, `lib/*`,
-`cordis.patch.yml`) are read at process start only; the client bundle (sidebar panel, turn-tail
-card, `%%N` chips) applies over HMR. The client half is declared for `platform: web`, so a
-headless/TUI/desktop host loads the host rows (tools, listener, pipeline) without the UI parts.
+`cordis.patch.yml`) are read at process start only. The client bundle (turn-tail card, `%%N`
+chips, panel slots) is served from disk with a per-file content `rev`, so a **page reload** of
+the GUI picks an edited client up — measured on the deployed install: `rev` moved
+`dd7ee7795476` → `e383968d1659` after an edit, and the reload ran the new module; the HMR
+receiver applies client edits without a reload only with `pnpm run dev:web` from a DSH checkout,
+which a plugin install never has. Verify a client install from the browser console:
+`window.__stepflowClient` → `{factory, apply, notes: ["ok reg#0", …], applyError: null}`. The
+client half is declared for `platform: web`, so a headless/TUI/desktop host loads the host rows
+(tools, listener, pipeline) without the UI parts.
 
 Smoke-check the install without running a plan: ask the model `plan_status` in a workspace
 with no plan — the answer `PLAN_NOT_FOUND: в этом воркспейсе нет плана (.plan/state.json
