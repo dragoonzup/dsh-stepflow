@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
   id: '@local/dsh-stepflow',
   factory(require) {
     const React = require('react')
+    const dbg = (window.__stepflowClient = { factory: (window.__stepflowClient?.factory ?? 0) + 1, apply: 0, notes: [] })
 
     const DICTIONARY = {
       en: {
@@ -143,8 +144,13 @@ window.__ModuleLoader__.load({
      * @param {string[]} required обязательные сервисы клиентского контекста
      */
     return {
-      inject: ['slots', 'uiConversation', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'uiConversation', 'uiWorkspace'],
       apply(ctx) {
+        // Самодиагностика: `window.__stepflowClient` — счётчики и исходы регистраций,
+        // чтобы установку можно было проверить одной строкой в консоли браузера (README).
+        dbg.apply += 1
+        dbg.ctxKeys = Object.keys(ctx ?? {}).sort()
+        try {
         const locale = ctx.locale
         const lang = (() => {
           const code = String(locale?.code ?? locale?.locale ?? (typeof navigator === 'object' ? navigator.language : 'en') ?? 'en').toLowerCase()
@@ -170,8 +176,6 @@ window.__ModuleLoader__.load({
             props?.tab?.contentId,
             props?.contentId,
             props?.page?.contentId,
-            ctx.sidebarRight?.tab?.contentId,
-            ctx.sidebarRight?.current?.contentId,
           ]
           for (const raw of candidates) {
             if (typeof raw !== 'string' || raw === '') continue
@@ -201,11 +205,22 @@ window.__ModuleLoader__.load({
          */
         const openSession = async (id) => {
           if (typeof id !== 'string' || id === '') return { opened: false, copied: false }
-          const open = ctx.uiWorkspace?.openSession ?? ctx.workspaceNavigation?.openSession
+          // ctx-прокси бросает `cannot get property … without inject` на неинжектённое
+          // имя — каждое чтение сервиса обёрнуто, иначе клик по чипу роняет обработчик.
+          const safe = (read) => {
+            try {
+              return read()
+            } catch {
+              return null
+            }
+          }
+          const ws = safe(() => ctx.uiWorkspace)
+          const nav = safe(() => ctx.workspaceNavigation)
+          const open = ws?.openSession ?? nav?.openSession
           if (typeof open === 'function') {
             try {
-              await open.call(ctx.uiWorkspace ?? ctx.workspaceNavigation, id)
-              ctx.layout?.openRightbar?.(false)
+              await open.call(ws ?? nav, id)
+              safe(() => ctx.layout?.openRightbar?.(false))
               return { opened: true }
             } catch { /* сервис не открыл — пробу ниже */ }
           }
@@ -438,6 +453,10 @@ window.__ModuleLoader__.load({
           sub === '' ? null : React.createElement('span', { className: 'stepflow-step__sub' }, sub))
         }
 
+        // Подпись вкладки — компонент слота `sidebar.right.pane.tab.title` (живой
+        // precedent: TerminalTitle в dsh-client-ui-sidebar-terminal), а не поле регистрации.
+        const PanelTitle = () => React.createElement('span', { className: 'stepflow-tab-title' }, t('panel.title'))
+
         const Panel = (props) => {
           const [note, setNote] = React.useState(null)
           const sessionId = sessionIdFrom(props)
@@ -505,24 +524,46 @@ window.__ModuleLoader__.load({
 
         const disposers = []
         const register = (run) => {
+          const label = 'reg#' + dbg.notes.length
           try {
             const handle = run()
             disposers.push(typeof handle === 'function' ? handle : () => {})
+            dbg.notes.push(`ok ${label}`)
           } catch (error) {
+            dbg.notes.push(`ERR ${label}: ${String(error?.message ?? error)}`)
             console.warn(`stepflow client: регистрация не удалась: ${String(error?.message ?? error)}`)
           }
         }
 
-        // Панель правого сайдбара: вкладка + тело на keyed-сиденье (precedent: dsh-client-ui-sidebar-right).
-        if (typeof ctx.sidebarRightTabs?.register === 'function') {
-          register(() => ctx.sidebarRightTabs.register({
-            id: '@local/dsh-stepflow',
-            kind: 'stepflow',
-            title: t('panel.title'),
-            guide: [{ title: t('panel.guide.title'), detail: t('panel.guide.detail'), order: 40, priority: 40 }],
-          }))
-          register(() => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: '@local/dsh-stepflow', order: 40, label: t('panel.title') }, Panel))
-        }
+        // Панель правого сайдбара. Тело и подпись вкладки — keyed-слоты
+        // `sidebar.right.pane.tab` и `sidebar.right.pane.tab.title`; регистрировать их
+        // нужно через ctx.slots.inject — так делают официальные
+        // dsh-client-ui-sidebar-terminal/-files (замер по отдаваемым бандлам этой сборки,
+        // rev 60b408d8d569): голый ctx.slots.register сайдбар молча игнорирует. Поле
+        // inject отдаёт компоненту идентификатор активной сессии.
+        //
+        // Кнопку в рейле объявляет сервис sidebarRightTabs.register({id, kind, …}), а kinds
+        // сборки 0.2.2-rc.5 закрыты и перечислены живым замером сервиса: guide,
+        // subagentchat, plan, changes-review, scheduleTask, files, text, terminal.
+        // Своего kind плагину не завести, чужой переиспользовать нельзя — сервис бросает
+        // `tab kind "text" is already registered (fallback)` (замер 02.12.2026, живая
+        // страница GUI). Значит вкладка в рейле rightbar плагину в этой сборке недоступна;
+        // слоты тела и подписи остаются зарегистрированными — как только хост откроет
+        // плагинам собственный kind, вкладка появится сама, здесь ничего менять не нужно.
+        const tabKey = '@local/dsh-stepflow'
+        const tabInject = (sessionId) => ({ sessionId })
+        register(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: tabKey,
+          locale: tabKey,
+          inject: tabInject,
+        }, Panel)))
+        register(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title',
+          key: tabKey,
+          locale: tabKey,
+          inject: tabInject,
+        }, PanelTitle)))
 
         // Карточка в хвосте хода планировщика: списковый слот через inject
         // (форма регистрации — шаблон decoration/client.js и precedent dsh-client-ui-deliverables).
@@ -553,6 +594,11 @@ window.__ModuleLoader__.load({
             } catch { /* очистка не роняет выгрузку */ }
           }
         }, 'stepflow client: панель, карточка и чипы %%N')
+        dbg.reached = 'end'
+        } catch (error) {
+          dbg.applyError = String(error?.message ?? error)
+          dbg.applyStack = String(error?.stack ?? '').split('\n').slice(0, 4).join(' | ')
+        }
       },
     }
   },

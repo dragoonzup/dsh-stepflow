@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.8** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.9** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -33,15 +33,35 @@ Verification state, honestly:
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
   (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
   tests against a stubbed `fetch`);
-- **not verified by eye**: the sidebar panel / turn-tail card / chip pixels in a browser
-  (the slot registration and the data path behind them are verified live; the rendering
-  needs a human).
+- **verified by eye in the deployed GUI** (0.3.9, screenshot
+  [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png)): the `%%N` chips
+  render inside the sent human message (keys `%%1…%%3` of a declared plan, `stepflow-key--muted`),
+  and the client's self-check `window.__stepflowClient` reports every registration `ok` with no
+  apply error;
+- **found by that same look, and fixed** (0.3.9): the client half had never registered anything,
+  in any run. The module context is a proxy that throws `cannot get property "locale" without
+  inject`, and `locale` was missing from the module's `inject` list, so `apply` died on its first
+  line — silently, with no panel, no card and no chips. The root cause is reproduced in the
+  live page and pinned by a source-contract test;
+- **not possible in DSH 0.2.2-rc.5**: a plugin cannot add a right-sidebar tab. The tab-type
+  service takes only already declared kinds, and its registry is closed — live probe of the
+  running service: `guide, subagentchat, plan, changes-review, scheduleTask, files, text,
+  terminal`; asking for one gives `sidebarRight: tab kind "text" is already registered
+  (fallback)`. The panel's body and title slots stay registered through `ctx.slots.inject`
+  (the official sidebar packages register that way; a bare `slots.register` on the keyed slot
+  is silently ignored), so the tab appears the day the host opens a plugin-usable kind;
+- **unit-tested only, and still needing eyes**: the turn-tail card pixels. The slot
+  `conversation.chat.turnTail` is real (declared in the installed `dsh-client-ui-chat`, used by
+  the official deliverables package) and the registration reports `ok`; the card renders only in
+  a chat whose session owns the workspace's active plan, and no chat of the recorded runs
+  satisfies that after those plans closed.
 
 One planner chat holds a plan with `%%N` markers. Every step runs in **its own top-level DSH
 session**, created and closed strictly in sequence; the plugin runs the step's `verify`
 command in the workspace and gates acceptance on its **exit code**; a red verify buys one
 repair turn, then a failure record, and the pipeline continues. Step session links appear
-in the planner chat (clickable `dsh-session:` mentions) and in the right-sidebar panel.
+in the planner chat (clickable `dsh-session:` mentions) and, once the host opens plugin tab kinds
+in the right sidebar (0.2.2-rc.5 keeps that registry for first-party tabs), in the panel.
 
 ## Commands
 
@@ -235,12 +255,17 @@ M4 (GUI, the data contract is live; the pixels need a human):
   base chosen by probing (page base first, origin root as fallback) and cached after the first
   success, covered by an executable test that runs the extracted client snippet against a stubbed
   `fetch` for a prefixed deployment, a root deployment and a hard failure;
-- [ ] right-sidebar tab "Stepflow pipeline" lists steps/statuses/cursor and opens the session on
-  click; turn-tail card in the planner chat; `%%N` chips coloured by step status with the tooltip
-  and the click-to-session behavior (client bundle, rendered by the browser — needs your eyes;
-  on the deployed GUI the panel has no data until the host restarts with 0.3.8);
+- [x] `%%N` chips render in the sent human message of the deployed GUI (`%%1…%%3` of a declared
+   plan, muted style, `window.__stepflowClient` reports all registrations `ok`) —
+   [`docs/evidence/chips-live-0.3.9.png`](./docs/evidence/chips-live-0.3.9.png); the chip click
+   path (open the step session) is guarded against the context proxy and still needs a click
+   by eye;
+- [ ] turn-tail card in the planner chat: the slot is real and the registration is `ok`, the
+   rendering needs a chat whose session owns the active plan (the recorded runs all closed);
+- [ ] right-sidebar tab "Stepflow pipeline": **blocked by the host** in 0.2.2-rc.5 — plugin tab
+   kinds are not openable (live evidence above); the body/title slots are registered and ready;
 - [ ] panel, card and chips share one poll per session and the poll stops with the last
-  subscriber (code-level `useSyncExternalStore` store; not measured live).
+   subscriber (code-level `useSyncExternalStore` store; not measured live).
 
 M5 (live):
 - [x] after a `dsh web` restart the plan resumes from the cursor and in-flight steps return to
