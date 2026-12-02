@@ -29,6 +29,23 @@ test('канонonical-пример (§2.1): цель + три шага с title
   assert.equal(result.steps[2].verify, 'npm test')
 })
 
+test('заголовок с точкой внутри снимается формой `Title: rest` (найдено e2e-тестом конвейера)', () => {
+  const text = 'Цель: собрать файл.\n\n%%1 Создать note.txt: Создай файл note.txt со строкой hello.\nverify: node -e "process.exit(0)"\n'
+  const result = parsePlan(text)
+  assert.equal(result.ok, true, JSON.stringify(result.errors))
+  assert.equal(result.steps.length, 1)
+  assert.equal(result.steps[0].title, 'Создать note.txt', 'точка в заголовке не ломает форму Title: rest')
+  assert.match(result.steps[0].body, /Создай файл note\.txt/)
+  assert.equal(result.steps[0].verify, 'node -e "process.exit(0)"')
+})
+
+test('тело без двоеточия заголовком не считается; длинный заголовок не снимается', () => {
+  const noColon = parsePlan('Цель: x\n\n%%1 Примечание. Дальше текст.\n')
+  assert.equal(noColon.steps[0].title, null)
+  const longTitle = parsePlan(`Цель: x\n\n%%1 ${'а'.repeat(90)}: тело.\n`)
+  assert.equal(longTitle.steps[0].title, null, 'заголовок длиннее потолка не снимается')
+})
+
 test('маркеры работают в одну строку без переносов (§2.1)', () => {
   const text = 'Цель: переехать на v2. %%1 Разведка: список вызовов. %%2 Миграция: перенести вызовы, verify: npm test'
   const result = parsePlan(text)

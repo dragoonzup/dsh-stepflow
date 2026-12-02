@@ -234,7 +234,10 @@ function createHumanTextMemory(ttlMs = 15 * 60 * 1000, maxPerSession = 8) {
 function planErrorText(error) {
   const code = error instanceof PlanError || typeof error?.code === 'string' ? String(error.code) : 'PLAN_ERROR'
   const message = String(error?.message ?? error)
-  return `${code}\n${message}`
+  // PlanError носит код в тексте (`CODE: …`), чтобы модель видела его в message;
+  // в тексте команды код должен стоять один раз.
+  const detail = message.startsWith(`${code}:`) ? message.slice(code.length + 1).trim() : message
+  return `${code}\n${detail}`
 }
 
 export function apply(ctx, rawConfig = {}) {

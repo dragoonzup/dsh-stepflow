@@ -1,7 +1,7 @@
 /**
  * Бут-тест хост-половины: плагин поднимается на mock-Cordis без DSH.
  *
- * Это закрывает дыру, которую не закрывают юнит-тесты модулей: 134 проверки
+ * Это закрывает дыру, которую не закрывали юнит-тесты модулей: 134 проверки
  * разбирали парсер, состояние, швы, контракты — но никто не доказывал, что
  * целый `apply(ctx)` исполняется от начала до конца, что команды, инструменты,
  * HTTP-роут и слушатель durable-событий действительно регистрируются, и что
@@ -17,77 +17,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, inject, name as pluginName } from '../index.js'
-
-/** Минимальный mock контекста Cordis: ровно те сервисы, что перечислены в inject. */
-function makeCtx(workspace) {
-  const calls = {
-    commands: [],
-    tools: [],
-    routes: [],
-    listeners: [],
-    effects: [],
-    listenerOff: 0,
-    routeDisposed: 0,
-    toolDisposed: 0,
-    commandDisposed: 0,
-  }
-  const ctx = {
-    on(topic, handler) {
-      calls.listeners.push({ topic, handler })
-      return () => {
-        calls.listenerOff += 1
-      }
-    },
-    effect(fn, label) {
-      calls.effects.push({ fn, label })
-    },
-    get() {
-      return undefined
-    },
-    workingDirectory: {
-      get: (session) => (session?.id === 'planner-1' ? workspace : workspace),
-    },
-    sessionController: {
-      async create(spec) {
-        return { sessionId: spec.sessionId }
-      },
-      async resolveAgent() {
-        return { agent: { id: 'preset-step-worker' } }
-      },
-      async rename() {
-        return {}
-      },
-      async prompt() {
-        return {}
-      },
-    },
-    commands: {
-      register(definition) {
-        calls.commands.push(definition)
-        return () => {
-          calls.commandDisposed += 1
-        }
-      },
-    },
-    tools: {
-      register(definition) {
-        calls.tools.push(definition)
-        return () => {
-          calls.toolDisposed += 1
-        }
-      },
-    },
-    webServer: {
-      register(definition) {
-        calls.routes.push(definition)
-        return () => {
-          calls.routeDisposed += 1
-        }
-      },
-    },
-  }
-  return { ctx, calls }
-}
+import { makeCtx } from './helpers/mock-cordis.mjs'
 
 test('inject и имя: обязательные сервисы объявлены статически', () => {
   assert.equal(pluginName, 'stepflow')
@@ -172,6 +102,44 @@ test('apply(ctx) на mock-Cordis: команды, инструменты, ро�
   assert.ok(calls.commandDisposed >= calls.commands.length, 'команды сняты')
   assert.ok(calls.toolDisposed >= calls.tools.length, 'инструменты сняты')
 
+  delete process.env.STEPFLOW_REGISTRY_FILE
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('дымоход установки: tools и команды отвечают кодом на пустом воркспейсе', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stepflow-smoke-'))
+  const workspace = join(dir, 'ws')
+  mkdirSync(workspace, { recursive: true })
+  process.env.STEPFLOW_REGISTRY_FILE = join(dir, 'plans.json')
+  writeFileSync(process.env.STEPFLOW_REGISTRY_FILE, '[]', 'utf8')
+
+  const { ctx, calls } = makeCtx(workspace)
+  apply(ctx, {})
+
+  const tool = (name) => calls.tools.find((def) => def.name === name)
+  const command = (name) => calls.commands.find((def) => def.name === name)
+
+  // README обещает этот дымоход: `plan_status` в воркспейсе без плана = PLAN_NOT_FOUND.
+  const invocation = { agent: { session: { id: 'planner-1' } } }
+  const statusTool = tool('plan_status')
+  await assert.rejects(
+    () => statusTool.execute({}, invocation),
+    /PLAN_NOT_FOUND/,
+    'plan_status на пустом воркспейсе отдаёт код PLAN_NOT_FOUND',
+  )
+
+  // Команда /stepflow-status на том же воркспейсе — не бросок, а текст с тем же кодом.
+  const statusResult = await command('stepflow-status').handler(invocation)
+  assert.equal(statusResult.kind, 'error')
+  assert.match(statusResult.text, /PLAN_NOT_FOUND/)
+
+  // Команда /stepflow-rety без номера шага — подсказка, а не падение.
+  const retryResult = await command('stepflow-retry').handler({ ...invocation, rawInput: '' })
+  assert.equal(retryResult.kind, 'error')
+  assert.match(retryResult.text, /номер шага/)
+
+  const disposer = calls.effects[0].fn()
+  disposer()
   delete process.env.STEPFLOW_REGISTRY_FILE
   rmSync(dir, { recursive: true, force: true })
 })

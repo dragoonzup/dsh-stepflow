@@ -5,7 +5,7 @@ the Russian text is the contract, [`docs/PLUGIN-DESIGN.md`](./docs/PLUGIN-DESIGN
 User-facing details (Russian): [`docs/DETAIL.md`](./docs/DETAIL.md) — this is the page the DSH plugin
 manager renders for the bundle.
 
-Package version **0.3.11** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
+Package version **0.3.12** carries **M0–M5 code** and the `%%N` step-key chips (highlighted,
 click opens the step session). The seam chain is `create → activate →
 attach → rename → watch → prompt`: a cold Session refuses `prompt` until its Agent is
 activated, so activation is a first-class seam (checked against the installed DSH source,
@@ -28,7 +28,7 @@ Verification state, honestly:
   returning 404 behind a prefix-stripping proxy (0.3.8, measured: prefixed = 200, origin root
   = 404) — the panel/card/chips read the route relative to the page URL now, with the base
   chosen by probing and cached after the first success;
-- **unit-tested only** (137 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
+- **unit-tested only** (141 tests, `npm test`, no DSH needed): red `verify` → one repair turn →
   `.plan/failures/NN.md` → `failed` → continue, three `failed` halt, ceilings, pool blanks,
   `plan_retry`, the extend path, the archive of a finished plan, the client's URL-base selection
   (prefixed deployment, root deployment, hard failure — the extracted client snippet runs in
@@ -100,7 +100,10 @@ never acceptance).
 
 Marker grammar (user-visible contract): `%%N` = `%%` + digits, any position in the line;
 strict numbering by default; `verify: <command>` may sit inline at the end of the body;
-`verify: -` means no acceptance gate.
+`verify: -` means no acceptance gate. A step title is taken from the `Title: rest` shape at the
+head of the body — a dot inside the title is fine (`%%1 Создать note.txt: …` names the step
+session `1/1 · Создать note.txt`; before 0.3.12 the dot voided the shape and the session fell
+back to `1/1 · шаг 1`), the separator stays the colon, and the title is capped at 80 chars.
 
 ## Pipeline rules (§8)
 
@@ -129,10 +132,17 @@ npm test                          # = node --test (discovery of tests/*.test.mjs
 node --test tests/seams.test.mjs  # one file: file paths work, a directory path does NOT on Node ≥ 22
 ```
 
-137 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
+141 tests, no DSH needed: the whole host half boots on a mock Cordis context — commands, tools,
 the HTTP route, the durable listener, and the unload disposer (`tests/boot.test.mjs`) — so the
-installer's "registered the clone, does it come up" is checked without starting DSH; the driver
-runs against fake seams (session creation, activation,
+installer's "registered the clone, does it come up" is checked without starting DSH.
+`tests/e2e-pipeline.test.mjs` goes further and runs the **pipeline end to end** on the same mock:
+a human message with `%%N` markers declares the plan, the step is created through the seam chain
+`create → activate → attach → rename → prompt`, `turn/end` closes the turn, the plugin runs
+`verify` for real and accepts on its exit code (recorded in `.plan/logs/01.jsonl`), writes the
+summary, commits `step 1: …` in a real temp git repo, moves the cursor past the end, and the state
+route serves the finished plan to the panel; the test also asserts the plugin leaves **no live
+timers** in the host's event loop after unload (a leak of one 600 s timer per step is what it
+found and fixed). The driver runs against fake seams (session creation, activation,
 workspace attach, `turn/end`, verify, git), the seams module runs against a fake Cordis
 context (`resolveAgent` → `{agent}`/`{error}`, `workspaceRegistry.resolveByPath` →
 `attachSession`, `SessionPromptRequest` shape), the plan service runs on fake `workspaceStatus`
@@ -189,7 +199,7 @@ step, no network access beyond the clone.
 git clone https://github.com/dragoonzup/dsh-stepflow.git
 cd dsh-stepflow
 node --version     # >= 20.18.1 (node --test discovers tests/*.test.mjs)
-npm test           # 137 tests, green; optional, ~10 s, writes nothing outside %TEMP%
+npm test           # 141 tests, green; optional, ~15 s, writes nothing outside %TEMP%
 ```
 
 Register the checkout in the profile you use (pick one):
