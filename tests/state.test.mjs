@@ -4,7 +4,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, existsSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -434,5 +434,42 @@ test('клиент: выбор базы маршрута работает и з�
       return true
     },
   )
+})
+
+test('атомарная запись не оставляет осколков tmp; чужие свежие tmp не трогает', () => {
+  // Писатель создаёт `<file>.<pid>.<ms>.tmp` + rename. Падение процесса между этими
+  // шагами оставляло осколок в `.plan/`, а план коммитится `git add -A` — мусор
+  // попадал в историю репозитория пользователя. Осколки старше минуты подчищаются,
+  // свежий tmp живого писателя из другого процесса — нет.
+  const ws = workspace()
+  const state = buildInitialState({
+    planId: '2026-12-02-tmp1',
+    objective: 'осколки',
+    steps: [{ n: 1, title: 'один', body: 'тело', verify: null }],
+    workspace: ws,
+    plannerSessionId: 'planner-tmp',
+  })
+  saveStateFile(ws, state)
+  const planDir = join(ws, '.plan')
+  const stateFile = join(planDir, 'state.json')
+  const tmpSiblings = () => readdirSync(planDir).filter((name) => name.startsWith('state.json.') && name.endsWith('.tmp'))
+  assert.deepEqual(tmpSiblings(), [], 'обычная запись не оставляет временных файлов')
+
+  const stale = join(planDir, 'state.json.999999.1000.tmp')
+  writeFileSync(stale, '{"half":"written','utf8')
+  const old = new Date(Date.now() - 10 * 60_000)
+  utimesSync(stale, old, old)
+  const fresh = join(planDir, 'state.json.888888.2000.tmp')
+  writeFileSync(fresh, '{"live":"writer','utf8')
+
+  saveStateFile(ws, { ...state, revision: 2 })
+  assert.ok(!existsSync(stale), 'осколок старше минуты обязан быть подчищен')
+  assert.ok(existsSync(fresh), 'свежий tmp другого процесса трогать нельзя')
+  assert.deepEqual(loadState(ws).planId, '2026-12-02-tmp1', 'подчистка не трогает сам state.json')
+
+  utimesSync(fresh, old, old)
+  saveStateFile(ws, { ...state, revision: 3 })
+  assert.ok(!existsSync(fresh), 'став осколком, tmp удаляется')
+  assert.deepEqual(tmpSiblings(), [], 'после последней записи осколков нет')
 })
 

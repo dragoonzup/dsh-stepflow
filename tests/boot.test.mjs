@@ -186,3 +186,66 @@ test('проза без иероглифики: в коде, тестах, docs 
   }
   assert.deepEqual(offenders, [], `CJK в кириллической прозе: ${offenders.join(', ')}`)
 })
+
+test('нет мёртвых импортов: каждое имя из node:* используется в файле', () => {
+  // Мёртвый импорт — это не косметика: он читается как «модуль зависит от node:os»,
+  // сужает круг переносимости и врёт читателю про зависимости. Первый прогон скана
+  // нашёл такой в lib/state.js (`tmpdir`).
+  const root = new URL('../', import.meta.url)
+  const files = ['index.js', 'client.js', ...readdirSync(new URL('lib/', root)).filter((f) => f.endsWith('.js')).map((f) => `lib/${f}`)]
+  const offenders = []
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), 'utf8')
+    const named = /import\s*\{([^}]+)\}\s*from\s*['"]node:[^'"]+['"]/g
+    const bare = /import\s+([A-Za-z_$][\w$]*)\s+from\s*['"]node:[^'"]+['"]/g
+    const star = /import\s*\*\s*as\s*([A-Za-z_$][\w$]*)\s*from/g
+    const names = new Set()
+    for (const match of text.matchAll(named)) {
+      for (const part of match[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/).pop()?.trim()
+        if (name) names.add(name)
+      }
+    }
+    for (const match of text.matchAll(bare)) names.add(match[1])
+    for (const match of text.matchAll(star)) names.add(match[1])
+    const body = text.replace(named, '').replace(bare, '').replace(star, '')
+    for (const name of names) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const used = new RegExp(`\\b${escaped}\\b`, 'g').test(body)
+      if (!used) offenders.push(`${file}: ${name}`)
+    }
+  }
+  assert.deepEqual(offenders, [], `мёртвые импорты node:*: ${offenders.join(', ')}`)
+})
+
+test('проза без склеек: кириллическая буква не прилипает к латинской', () => {
+  // Тот же класс, что CJK-скан: в кириллический текст вставлялись латинские слова без
+  // разделителя (прилипание кириллицы к латинице посередине слова). Примеры не приводим —
+  // скан ловит собственные примеры. Экранированные последовательности (обратный слэш перед
+  // латиницей) не трогаем; латинский корень с русским окончанием легален и не наказывается,
+  // потому что направление скана одностороннее.
+  const root = new URL('../', import.meta.url)
+  const files = ['index.js', 'client.js', 'README.md']
+  const walk = (dir, filter) => {
+    for (const entry of readdirSync(new URL(dir, root), { withFileTypes: true })) {
+      if (entry.isFile() && filter.test(entry.name)) files.push(`${dir}${entry.name}`)
+    }
+  }
+  walk('lib/', /\.(js|md)$/)
+  walk('locale/', /\.json$/)
+  walk('docs/', /\.md$/)
+  walk('tests/', /\.mjs$/)
+  walk('scripts/', /\.mjs$/)
+  assert.ok(files.length >= 25, `скан идёт по ${files.length} файлам`)
+  const offenders = []
+  for (const file of files) {
+    const lines = readFileSync(new URL(file, root), 'utf8').split('\n')
+    for (let i = 0; i < lines.length; i += 1) {
+      for (const match of lines[i].matchAll(/[\u0400-\u04FF][A-Za-z]/g)) {
+        if (match.index > 0 && lines[i][match.index - 1] === '\\') continue
+        offenders.push(`${file}:${i + 1}`)
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], `прилипание латиницы к кириллице: ${offenders.join(', ')}`)
+})

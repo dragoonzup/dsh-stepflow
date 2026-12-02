@@ -13,7 +13,7 @@ const CANONICAL = [
   '%%3 Removal: drop the v1 branches, update README, verify: npm test',
 ].join('\n')
 
-test('канонonical-пример (§2.1): цель + три шага с titles и verify', () => {
+test('канонический пример (§2.1): цель + три шага с titles и verify', () => {
   const result = parsePlan(CANONICAL)
   assert.equal(result.ok, true, JSON.stringify(result.errors))
   assert.equal(result.objective, 'move the service to API v2')
